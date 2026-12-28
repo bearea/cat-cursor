@@ -63,6 +63,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
+    private var cadence = RenderCadence()
     private var frameTimer: Timer?
     private var lastFrameTimestamp: CFTimeInterval = CACurrentMediaTime()
     private var cancellables: Set<AnyCancellable> = []
@@ -72,11 +73,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMenuBar()
         bindSettings()
         setupMonitors()
-        startAnimationLoop()
-
-        if settings.isEnabled {
-            overlayWindow.show()
-        }
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -191,12 +187,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.button?.image = MenuBarIconRenderer.makeMenuBarTemplateIcon(isPaused: !settings.isEnabled)
         statusItem?.button?.toolTip = AppStrings(language: settings.language).appName
         inspectorController?.updateLanguage(settings.language)
+        cadence = RenderCadence()
         if settings.isEnabled {
+            if frameTimer == nil { startAnimationLoop() }
             overlayWindow.show()
             if !settings.followMode.followsCursor {
                 pointerDotWindow.hide()
             }
         } else {
+            frameTimer?.invalidate()
+            frameTimer = nil
             soundEngine.syncState(clip: .idle, coat: settings.coat, dt: 1.0 / 60.0, active: false)
             overlayWindow.hide()
             pointerDotWindow.hide()
@@ -354,6 +354,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        guard cadence.shouldDraw(clip: snapshot.clip, pointer: pointer) else { return }
         overlayWindow.update(
             snapshot: snapshot,
             settings: settings
