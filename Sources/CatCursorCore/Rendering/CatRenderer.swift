@@ -101,7 +101,7 @@ public struct CatPalette: Sendable {
 
 // MARK: - Thread-Local Reusable SDF & Ellipsoid Scratch Workspace
 
-private final class RigWorkspace {
+final class RigWorkspace {
     static let maxEllipsoids = 160
     static let numDirs = 48
     static let partBody = 0
@@ -1798,7 +1798,7 @@ public enum CatRenderer {
         ctx.strokePath()
     }
 
-    private static func drawFace(
+    static func drawFace(
         in ctx: CGContext,
         ws: RigWorkspace,
         rig: SolvedCatRig,

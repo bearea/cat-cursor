@@ -144,6 +144,9 @@ public final class CatOverlayWindow {
     private let panel: NSPanel
     private let canvasView: CatOverlayCanvasView
     private var panelSize: CGFloat = 260
+    private let margin = CGSize(width: 240, height: 180)
+    private let metal = MetalCat()
+    private let surface = CAMetalLayer()
 
     public init() {
         let frame = NSRect(x: 0, y: 0, width: 260, height: 260)
@@ -170,7 +173,21 @@ public final class CatOverlayWindow {
         canvasView = CatOverlayCanvasView(frame: NSRect(origin: .zero, size: frame.size))
         canvasView.wantsLayer = true
         canvasView.layer?.backgroundColor = NSColor.clear.cgColor
-        panel.contentView = canvasView
+        let host = NSView(frame: frame)
+        host.wantsLayer = true
+        host.addSubview(canvasView)
+        surface.device = metal?.device
+        surface.isOpaque = false
+        surface.pixelFormat = .bgra8Unorm
+        surface.isHidden = true
+        surface.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        host.layer?.addSublayer(surface)
+        panel.contentView = host
+        panel.setContentSize(NSSize(width: 260 + 2 * margin.width, height: 260 + 2 * margin.height))
+    }
+
+    func displayLink(target: Any, selector: Selector) -> CADisplayLink {
+        panel.displayLink(target: target, selector: selector)
     }
 
     public func setOpacity(_ opacity: Double) {
@@ -192,7 +209,7 @@ public final class CatOverlayWindow {
         let desiredSize = ceil(CGFloat(260.0 * max(0.75, settings.sizeScale)))
         if abs(desiredSize - panelSize) > 1.0 {
             panelSize = desiredSize
-            panel.setContentSize(NSSize(width: desiredSize, height: desiredSize))
+            panel.setContentSize(NSSize(width: desiredSize + 2 * margin.width, height: desiredSize + 2 * margin.height))
             canvasView.frame = NSRect(x: 0, y: 0, width: desiredSize, height: desiredSize)
         }
 
@@ -200,10 +217,42 @@ public final class CatOverlayWindow {
             x: round(snapshot.position.x - panelSize * 0.5),
             y: round(snapshot.position.y - panelSize * 0.5)
         )
-        if panel.frame.origin != origin {
-            panel.setFrameOrigin(origin)
+        // Move the layer inside a transparent margin to avoid a WindowServer
+        // reposition for every step. Recenter only when the cat leaves it.
+        let local = CGPoint(x: origin.x - panel.frame.minX, y: origin.y - panel.frame.minY)
+        if local.x < 0 || local.y < 0 || local.x > 2 * margin.width || local.y > 2 * margin.height {
+            panel.setFrameOrigin(NSPoint(x: origin.x - margin.width, y: origin.y - margin.height))
         }
-
+        let offset = NSPoint(x: origin.x - panel.frame.minX, y: origin.y - panel.frame.minY)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let backing = panel.backingScaleFactor
+        let ppu = Self.basePixelsPerUnit * settings.sizeScale
+        if let metal, !settings.showBones,
+           MetalCat.supports(pose: snapshot.pose, coat: settings.coat, ppu: ppu, backing: backing) {
+            let size = CGSize(width: panelSize, height: panelSize)
+            if surface.frame.size != size || surface.contentsScale != backing {
+                surface.frame = CGRect(origin: .zero, size: size)
+                surface.contentsScale = backing
+                surface.drawableSize = CGSize(width: panelSize * backing, height: panelSize * backing)
+            }
+            if surface.frame.origin != offset { surface.frame.origin = offset }
+            if let drawable = surface.nextDrawable(),
+               metal.draw(pose: snapshot.pose, yaw: snapshot.yaw, ppu: ppu, backing: backing,
+                          coat: settings.coat, target: drawable.texture, drawable: drawable) {
+                if surface.isHidden {
+                    surface.isHidden = false
+                    canvasView.isHidden = true
+                }
+                return
+            }
+        }
+        if !surface.isHidden {
+            surface.isHidden = true
+            canvasView.isHidden = false
+        }
+        canvasView.setFrameOrigin(offset)
         canvasView.snapshot = snapshot
         canvasView.coat = settings.coat
         canvasView.sizeScale = settings.sizeScale

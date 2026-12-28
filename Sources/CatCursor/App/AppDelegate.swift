@@ -65,7 +65,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private var settingsWindow: NSWindow?
     private var cadence = RenderCadence()
-    private var frameTimer: Timer?
+    private var frameTimer: CADisplayLink?
     private var lastFrameTimestamp: CFTimeInterval = CACurrentMediaTime()
     private var cancellables: Set<AnyCancellable> = []
 
@@ -91,6 +91,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.autosaveName = "CatCursor"
+        item.button?.setAccessibilityLabel("CatCursor")
         if let button = item.button {
             button.image = MenuBarIconRenderer.makeMenuBarTemplateIcon(isPaused: !settings.isEnabled)
             button.toolTip = AppStrings(language: settings.language).appName
@@ -315,16 +317,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startAnimationLoop() {
         lastFrameTimestamp = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.stepFrame()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
+        let timer = overlayWindow.displayLink(target: self, selector: #selector(stepFrame))
+        timer.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+        timer.add(to: .main, forMode: .common)
         frameTimer = timer
     }
 
-    private func stepFrame() {
+    @objc private func stepFrame() {
         let now = CACurrentMediaTime()
         let dt = now - lastFrameTimestamp
         lastFrameTimestamp = now
