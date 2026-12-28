@@ -11,6 +11,7 @@ public final class InputMonitor {
     public var onMiddleClick: (() -> Void)?
     public var onScroll: ((Double, Double, Bool, Bool) -> Void)?
     public var onTogglePauseHotkey: (() -> Void)?
+    public var shouldHandleLocalMouseEvent: ((NSEvent) -> Bool)?
 
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
@@ -46,7 +47,9 @@ public final class InputMonitor {
         }
 
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseMask) { [weak self] event in
-            self?.dispatchMouseEvent(event)
+            if event.type == .leftMouseUp || (self?.shouldHandleLocalMouseEvent?(event) ?? true) {
+                self?.dispatchMouseEvent(event)
+            }
             return event
         }
 

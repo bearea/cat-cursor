@@ -14,17 +14,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let inputMonitor = InputMonitor()
     private let volumeMonitor = VolumeMonitor()
     private let soundEngine = SoundEngine()
-    private lazy var inspectorController = MechanismInspectorWindowController(
-        settings: settings,
-        onPlayCue: { [weak self] cue in
-            self?.soundEngine.play(cue)
-        },
-        onSandboxVolumeMeow: { [weak self] vol in
-            guard let self else { return }
-            if !self.settings.isEnabled { self.settings.isEnabled = true }
-            self.stateMachine.handleVolumeChange(volume: vol, muted: vol <= 0.01)
+    private var inspectorController: MechanismInspectorWindowController?
+
+    private func getOrCreateInspectorController() -> MechanismInspectorWindowController {
+        if let existing = inspectorController {
+            return existing
         }
-    )
+        let controller = MechanismInspectorWindowController(
+            settings: settings,
+            onPlayCue: { [weak self] cue in
+                self?.soundEngine.play(cue)
+            },
+            onSandboxVolumeMeow: { [weak self] vol in
+                guard let self else { return }
+                if !self.settings.isEnabled { self.settings.isEnabled = true }
+                self.stateMachine.handleVolumeChange(volume: vol, muted: vol <= 0.01)
+            }
+        )
+        inspectorController = controller
+        return controller
+    }
 
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
@@ -59,7 +68,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             button.image = MenuBarIconRenderer.makeMenuBarTemplateIcon(isPaused: !settings.isEnabled)
-            button.toolTip = "Cat cursor"
+            button.toolTip = AppStrings(language: settings.language).appName
             button.action = #selector(togglePopover(_:))
             button.target = self
         }
@@ -83,7 +92,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onOpenInspector: { [weak self] in
                 self?.popover.performClose(nil)
-                self?.inspectorController.show()
+                self?.getOrCreateInspectorController().show()
             },
             onOpenAccessibility: { [weak self] in
                 self?.inputMonitor.openAccessibilitySettings()
@@ -111,19 +120,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func bindSettings() {
         syncSettingsToSubsystems()
 
-        settings.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.syncSettingsToSubsystems()
-                }
+        settings.didChange
+            .sink { [weak self] in
+                self?.syncSettingsToSubsystems()
             }
             .store(in: &cancellables)
     }
 
     private func syncSettingsToSubsystems() {
         soundEngine.coat = settings.coat
-        soundEngine.enabled = settings.soundEnabled
+        soundEngine.soundPolicy = settings.soundPolicy
         soundEngine.masterVolume = Float(settings.soundVolume)
         stateMachine.config = CatBehaviorConfig(
             reactToVolume: settings.reactToVolume,
@@ -132,6 +138,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             idleSleepEnabled: settings.idleSleepEnabled
         )
         statusItem?.button?.image = MenuBarIconRenderer.makeMenuBarTemplateIcon(isPaused: !settings.isEnabled)
+        statusItem?.button?.toolTip = AppStrings(language: settings.language).appName
+        inspectorController?.updateLanguage(settings.language)
         if settings.isEnabled {
             overlayWindow.show()
         } else {
@@ -142,6 +150,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupMonitors() {
+        inputMonitor.shouldHandleLocalMouseEvent = { [weak self] event in
+            guard let self, let win = event.window else { return true }
+            if let popoverWin = self.popover.contentViewController?.view.window, win === popoverWin {
+                return false
+            }
+            if let statusWin = self.statusItem?.button?.window, win === statusWin {
+                return false
+            }
+            return true
+        }
         inputMonitor.onLeftClick = { [weak self] point in
             guard let self, self.settings.isEnabled else { return }
             self.stateMachine.handleLeftClick(at: point)

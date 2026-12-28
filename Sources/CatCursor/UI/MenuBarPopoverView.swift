@@ -104,14 +104,20 @@ public struct MenuBarPopoverView: View {
     public let onOpenAccessibility: () -> Void
     public let onQuit: () -> Void
 
-    private let quickTriggers: [(label: String, icon: String, clip: CatClip)] = [
-        ("Meow", "waveform", .meow),
-        ("Purr", "heart.fill", .purrAndTurn),
-        ("Spin", "sparkles", .spinAndFall),
-        ("Stretch", "arrow.up.left.and.arrow.down.right", .stretch),
-        ("Roll", "arrow.trianglehead.2.clockwise.rotate.90", .roll),
-        ("Sleep", "moon.zzz.fill", .sleep)
-    ]
+    private var l10n: AppStrings {
+        AppStrings(language: settings.language)
+    }
+
+    private var quickTriggers: [(label: String, icon: String, clip: CatClip)] {
+        [
+            (l10n.quickMeow, "waveform", .meow),
+            (l10n.quickPurr, "heart.fill", .purrAndTurn),
+            (l10n.quickSpin, "sparkles", .spinAndFall),
+            (l10n.quickStretch, "arrow.up.left.and.arrow.down.right", .stretch),
+            (l10n.quickRoll, "arrow.trianglehead.2.clockwise.rotate.90", .roll),
+            (l10n.quickSleep, "moon.zzz.fill", .sleep)
+        ]
+    }
 
     public var body: some View {
         VStack(spacing: 12) {
@@ -138,37 +144,60 @@ public struct MenuBarPopoverView: View {
                 .overlay(Circle().stroke(CatTheme.line, lineWidth: 1))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Cat cursor")
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                Text(l10n.appName)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(CatTheme.ink)
+                    .lineLimit(1)
                 HStack(spacing: 5) {
                     Circle()
                         .fill(settings.isEnabled ? CatTheme.amber : CatTheme.text.opacity(0.45))
                         .frame(width: 6, height: 6)
-                    Text(settings.isEnabled ? "Active on desktop" : "Paused (Cmd+Opt+P)")
+                    Text(settings.isEnabled ? l10n.statusActive : l10n.statusPaused)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(CatTheme.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            Button {
-                settings.isEnabled.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: settings.isEnabled ? "pause.fill" : "play.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text(settings.isEnabled ? "Pause" : "Resume")
-                        .font(.system(size: 12, weight: .semibold))
+            HStack(spacing: 6) {
+                Button {
+                    settings.toggleLanguage()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(settings.language.shortBadge)
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 7)
+                    .background(CatTheme.paper, in: Capsule())
+                    .overlay(Capsule().stroke(CatTheme.line, lineWidth: 1))
+                    .foregroundStyle(CatTheme.ink)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(settings.isEnabled ? CatTheme.paper : CatTheme.amber, in: Capsule())
-                .overlay(Capsule().stroke(settings.isEnabled ? CatTheme.line : Color.clear, lineWidth: 1))
-                .foregroundStyle(CatTheme.ink)
+                .buttonStyle(.plain)
+                .help(l10n.switchLanguageTooltip)
+
+                Button {
+                    settings.isEnabled.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: settings.isEnabled ? "pause.fill" : "play.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(settings.isEnabled ? l10n.pause : l10n.resume)
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(settings.isEnabled ? CatTheme.paper : CatTheme.amber, in: Capsule())
+                    .overlay(Capsule().stroke(settings.isEnabled ? CatTheme.line : Color.clear, lineWidth: 1))
+                    .foregroundStyle(CatTheme.ink)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -177,11 +206,11 @@ public struct MenuBarPopoverView: View {
     private var coatSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Coat")
+                Text(l10n.coatTitle)
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(CatTheme.text)
                 Spacer()
-                Text(settings.coat.displayName)
+                Text(settings.coat.localizedName(in: settings.language))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(CatTheme.ink)
             }
@@ -200,7 +229,7 @@ public struct MenuBarPopoverView: View {
                                     Circle()
                                         .stroke(selected ? CatTheme.amber : CatTheme.line, lineWidth: selected ? 2.5 : 1)
                                 )
-                            Text(coat.displayName)
+                            Text(coat.localizedName(in: settings.language))
                                 .font(.system(size: 10, weight: selected ? .bold : .medium))
                                 .foregroundStyle(selected ? CatTheme.ink : CatTheme.text)
                         }
@@ -220,7 +249,7 @@ public struct MenuBarPopoverView: View {
         VStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Label("Size", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+                    Label(l10n.sizeLabel, systemImage: "arrow.up.left.and.down.right.magnifyingglass")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(CatTheme.ink)
                     Spacer()
@@ -228,7 +257,7 @@ public struct MenuBarPopoverView: View {
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundStyle(CatTheme.text)
                     if abs(settings.sizeScale - 1.0) > 0.03 {
-                        Button("Reset") {
+                        Button(l10n.reset) {
                             settings.sizeScale = 1.0
                         }
                         .font(.system(size: 10, weight: .semibold))
@@ -254,7 +283,7 @@ public struct MenuBarPopoverView: View {
                         HStack(spacing: 5) {
                             Image(systemName: mode == .onPointer ? "cursorarrow" : "cursorarrow.motionlines")
                                 .font(.system(size: 11, weight: .semibold))
-                            Text(mode.displayName)
+                            Text(mode.localizedName(in: settings.language))
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -267,7 +296,7 @@ public struct MenuBarPopoverView: View {
             }
 
             HStack(spacing: 6) {
-                Text("Target dot")
+                Text(l10n.targetDot)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(CatTheme.text)
                 Spacer()
@@ -279,7 +308,7 @@ public struct MenuBarPopoverView: View {
                         HStack(spacing: 4) {
                             Image(systemName: style == .off ? "circle.slash" : (style == .classic ? "circle.inset.filled" : "scope"))
                                 .font(.system(size: 10, weight: .bold))
-                            Text(style.displayName)
+                            Text(style.localizedName(in: settings.language))
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         .padding(.horizontal, 9)
@@ -302,40 +331,122 @@ public struct MenuBarPopoverView: View {
 
     // MARK: - Audio & Reactions
 
+    private var soundStatusText: String {
+        guard settings.soundEnabled else { return l10n.soundStatusMuted }
+        let enabledCount = settings.soundPolicy.enabledCategoryCount
+        let total = CatSoundCategory.allCases.count
+        if enabledCount == 0 { return l10n.soundStatusAllOff }
+        if enabledCount == total { return l10n.soundStatusAllOn }
+        return l10n.soundStatusPartial(enabled: enabledCount, total: total)
+    }
+
     private var behaviorAndAudioSection: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Button {
-                    settings.soundEnabled.toggle()
-                } label: {
-                    Image(systemName: settings.soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .background(settings.soundEnabled ? CatTheme.amber : CatTheme.dim, in: Circle())
-                        .foregroundStyle(CatTheme.ink)
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(l10n.soundEffectsTitle)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(CatTheme.text)
+                    Spacer()
+                    Text(soundStatusText)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(settings.soundEnabled && settings.soundPolicy.enabledCategoryCount > 0 ? CatTheme.ink : CatTheme.text)
                 }
-                .buttonStyle(.plain)
 
-                Slider(value: $settings.soundVolume, in: 0.0...1.0)
-                    .tint(CatTheme.amber)
-                    .disabled(!settings.soundEnabled)
-                    .opacity(settings.soundEnabled ? 1.0 : 0.45)
+                HStack(spacing: 8) {
+                    Button {
+                        settings.soundEnabled.toggle()
+                    } label: {
+                        Image(systemName: settings.soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                            .background(settings.soundEnabled ? CatTheme.amber : CatTheme.dim, in: Circle())
+                            .foregroundStyle(CatTheme.ink)
+                    }
+                    .buttonStyle(.plain)
+                    .help(settings.soundEnabled ? l10n.muteAllTooltip : l10n.unmuteTooltip)
 
-                Text("\(Int(round(settings.soundVolume * 100)))%")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(CatTheme.text)
-                    .frame(width: 34, alignment: .trailing)
+                    Slider(value: $settings.soundVolume, in: 0.0...1.0)
+                        .tint(CatTheme.amber)
+                        .disabled(!settings.soundEnabled)
+                        .opacity(settings.soundEnabled ? 1.0 : 0.45)
+
+                    Text("\(Int(round(settings.soundVolume * 100)))%")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(CatTheme.text)
+                        .frame(width: 34, alignment: .trailing)
+                }
+
+                VStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        soundChip(title: CatSoundCategory.click.localizedName(in: settings.language), icon: "cursorarrow.click.2", isOn: $settings.clickSoundEnabled)
+                        soundChip(title: CatSoundCategory.scroll.localizedName(in: settings.language), icon: "computermouse", isOn: $settings.scrollSoundEnabled)
+                        soundChip(title: CatSoundCategory.meow.localizedName(in: settings.language), icon: "waveform", isOn: $settings.meowSoundEnabled)
+                    }
+                    HStack(spacing: 6) {
+                        soundChip(title: CatSoundCategory.shake.localizedName(in: settings.language), icon: "hand.wave", isOn: $settings.shakeSoundEnabled)
+                        soundChip(title: CatSoundCategory.sleep.localizedName(in: settings.language), icon: "moon.zzz", isOn: $settings.sleepSoundEnabled)
+                    }
+                }
+                .disabled(!settings.soundEnabled)
+                .opacity(settings.soundEnabled ? 1.0 : 0.45)
             }
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                reactionChip(title: "Volume meow", icon: "speaker.wave.3", isOn: $settings.reactToVolume)
-                reactionChip(title: "Shake tricks", icon: "hand.wave", isOn: $settings.reactToShake)
-                reactionChip(title: "Scroll roll", icon: "computermouse", isOn: $settings.reactToScroll)
-                reactionChip(title: "Idle nap", icon: "moon.zzz", isOn: $settings.idleSleepEnabled)
+            Divider().overlay(CatTheme.line)
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text(l10n.reactionsTitle)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(CatTheme.text)
+                    Spacer()
+                    Text(l10n.reactionsSubtitle)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(CatTheme.text.opacity(0.8))
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    reactionChip(title: l10n.reactionVolumeMeow, icon: "speaker.wave.3", isOn: $settings.reactToVolume)
+                    reactionChip(title: l10n.reactionShakeTricks, icon: "hand.wave", isOn: $settings.reactToShake)
+                    reactionChip(title: l10n.reactionScrollRoll, icon: "computermouse", isOn: $settings.reactToScroll)
+                    reactionChip(title: l10n.reactionIdleNap, icon: "moon.zzz", isOn: $settings.idleSleepEnabled)
+                }
             }
         }
         .padding(11)
         .background(CatTheme.paper, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func soundChip(title: String, icon: String, isOn: Binding<Bool>) -> some View {
+        let active = settings.soundEnabled && isOn.wrappedValue
+        return Button {
+            isOn.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Circle()
+                    .fill(isOn.wrappedValue ? CatTheme.amber : CatTheme.line)
+                    .frame(width: 7, height: 7)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(
+                active ? CatTheme.amber.opacity(0.18) : CatTheme.ground,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(active ? CatTheme.amber.opacity(0.6) : Color.clear, lineWidth: 1)
+            )
+            .foregroundStyle(isOn.wrappedValue ? CatTheme.ink : CatTheme.text)
+        }
+        .buttonStyle(.plain)
     }
 
     private func reactionChip(title: String, icon: String, isOn: Binding<Bool>) -> some View {
@@ -364,12 +475,12 @@ public struct MenuBarPopoverView: View {
 
     private var quickActionsSection: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Try personality")
+            Text(l10n.tryPersonalityTitle)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(CatTheme.text)
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-                ForEach(quickTriggers, id: \.label) { item in
+                ForEach(quickTriggers, id: \.clip) { item in
                     Button {
                         onTriggerClip(item.clip)
                     } label: {
@@ -403,7 +514,7 @@ public struct MenuBarPopoverView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "hand.raised.circle")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("Grant Accessibility for global clicks in all apps")
+                        Text(l10n.grantAccessibility)
                             .font(.system(size: 11, weight: .medium))
                         Spacer()
                         Image(systemName: "arrow.up.right")
@@ -424,7 +535,7 @@ public struct MenuBarPopoverView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "figure.walk.motion")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("Mechanism & Sprites")
+                        Text(l10n.mechanismAndSprites)
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -437,7 +548,7 @@ public struct MenuBarPopoverView: View {
                 Button {
                     onQuit()
                 } label: {
-                    Text("Quit")
+                    Text(l10n.quit)
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)

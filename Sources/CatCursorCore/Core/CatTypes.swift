@@ -300,6 +300,82 @@ public enum CatExpression: String, Sendable {
     case loading
 }
 
+/// Logical audio categories controllable independently in the Menu Bar panel.
+public enum CatSoundCategory: String, CaseIterable, Codable, Sendable, Identifiable {
+    case click
+    case scroll
+    case meow
+    case shake
+    case sleep
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .click: return "Click"
+        case .scroll: return "Scroll"
+        case .meow: return "Meow"
+        case .shake: return "Shake"
+        case .sleep: return "Sleep"
+        }
+    }
+}
+
+/// Master + per-category audio gating policy shared between AppSettings and SoundEngine.
+public struct CatSoundPolicy: Equatable, Sendable {
+    public var masterEnabled: Bool
+    public var clickEnabled: Bool
+    public var scrollEnabled: Bool
+    public var meowEnabled: Bool
+    public var shakeEnabled: Bool
+    public var sleepEnabled: Bool
+
+    public init(
+        masterEnabled: Bool = true,
+        clickEnabled: Bool = true,
+        scrollEnabled: Bool = true,
+        meowEnabled: Bool = true,
+        shakeEnabled: Bool = true,
+        sleepEnabled: Bool = true
+    ) {
+        self.masterEnabled = masterEnabled
+        self.clickEnabled = clickEnabled
+        self.scrollEnabled = scrollEnabled
+        self.meowEnabled = meowEnabled
+        self.shakeEnabled = shakeEnabled
+        self.sleepEnabled = sleepEnabled
+    }
+
+    /// Returns whether the individual category switch is enabled (ignoring master mute).
+    public func isCategoryEnabled(_ category: CatSoundCategory) -> Bool {
+        switch category {
+        case .click: return clickEnabled
+        case .scroll: return scrollEnabled
+        case .meow: return meowEnabled
+        case .shake: return shakeEnabled
+        case .sleep: return sleepEnabled
+        }
+    }
+
+    /// Returns whether playback is allowed for `category` (requires both master and category enabled).
+    public func allows(_ category: CatSoundCategory) -> Bool {
+        guard masterEnabled else { return false }
+        return isCategoryEnabled(category)
+    }
+
+    /// Returns whether playback is allowed for a discrete `CatSoundCue`.
+    public func allows(_ cue: CatSoundCue) -> Bool {
+        allows(cue.category)
+    }
+
+    /// Number of individual categories currently turned on (0...5).
+    public var enabledCategoryCount: Int {
+        CatSoundCategory.allCases.reduce(0) { count, category in
+            count + (isCategoryEnabled(category) ? 1 : 0)
+        }
+    }
+}
+
 /// Sound cues emitted by the state machine for the audio engine.
 public enum CatSoundCue: Equatable, Sendable {
     case meow(pitch: Float)
@@ -308,6 +384,21 @@ public enum CatSoundCue: Equatable, Sendable {
     case spinDizzy
     case rollWhoosh
     case wakeStretch
+
+    public var category: CatSoundCategory {
+        switch self {
+        case .pawTap:
+            return .click
+        case .rollWhoosh:
+            return .scroll
+        case .meow:
+            return .meow
+        case .purr, .spinDizzy:
+            return .shake
+        case .wakeStretch:
+            return .sleep
+        }
+    }
 }
 
 /// Exact FX channel set ported from cat-cursor-xi.vercel.app `CatPose.fx`.

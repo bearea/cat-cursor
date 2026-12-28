@@ -29,6 +29,7 @@ public final class SoundEngine {
     private final class OneShotVoice {
         let player = AVAudioPlayerNode()
         let varispeed = AVAudioUnitVarispeed()
+        var activeCategory: CatSoundCategory?
     }
 
     private final class LoopChannel {
@@ -45,18 +46,20 @@ public final class SoundEngine {
         }
     }
 
-    public var enabled: Bool = true {
+    public var soundPolicy: CatSoundPolicy = CatSoundPolicy() {
         didSet {
-            if !enabled {
-                fadeOutAllLoops(immediate: true)
-                stopFallVoice()
-            }
+            applySoundPolicyChange()
         }
+    }
+
+    public var enabled: Bool {
+        get { soundPolicy.masterEnabled }
+        set { soundPolicy.masterEnabled = newValue }
     }
 
     public var masterVolume: Float = 0.65 {
         didSet {
-            engine.mainMixerNode.outputVolume = min(max(masterVolume, 0), 1)
+            applyMixerOutputVolume()
         }
     }
 
@@ -100,7 +103,7 @@ public final class SoundEngine {
             loopChannels[loopID] = ch
         }
 
-        engine.mainMixerNode.outputVolume = masterVolume
+        applyMixerOutputVolume()
         loadAllAssets()
     }
 
@@ -113,7 +116,7 @@ public final class SoundEngine {
 
     /// Plays a discrete one-shot sound cue (clicks, meows, Inspector preview buttons).
     public func play(_ cue: CatSoundCue) {
-        guard enabled, masterVolume > 0.01 else { return }
+        guard soundPolicy.allows(cue), masterVolume > 0.01 else { return }
         ensureStarted()
         guard isEngineStarted else { return }
 
@@ -125,7 +128,7 @@ public final class SoundEngine {
         case .pawTap(let intensity):
             // Matches `mV.paw(side)`: both paws -> `pats`, single paw -> `pat` (vary 0.16)
             let sound: SoundID = intensity >= 0.95 ? .pats : .pat
-            playOneShot(sound, rate: 1.0, vary: 0.16, gain: 1.0, group: sound.rawValue, gap: 0.04)
+            playOneShot(sound, category: .click, rate: 1.0, vary: 0.16, gain: 1.0, group: sound.rawValue, gap: 0.04)
 
         case .spinDizzy:
             playFall()
@@ -135,12 +138,12 @@ public final class SoundEngine {
             triggerPurrPreview()
 
         case .rollWhoosh:
-            playOneShot(.roll, rate: 1.0, vary: 0.08, gain: 0.85, group: "rollOneShot", gap: 0.25)
+            playOneShot(.roll, category: .scroll, rate: 1.0, vary: 0.08, gain: 0.85, group: "rollOneShot", gap: 0.25)
 
         case .wakeStretch:
             let softPool: [SoundID] = [.mew1, .mew2]
             let choice = softPool[Int.random(in: 0..<softPool.count)]
-            playOneShot(choice, rate: coatRate(), vary: 0.10, gain: 0.55, group: "wake", gap: 0.4)
+            playOneShot(choice, category: .sleep, rate: coatRate(), vary: 0.10, gain: 0.55, group: "wake", gap: 0.4)
         }
     }
 
@@ -149,17 +152,23 @@ public final class SoundEngine {
     public func syncState(clip: CatClip, coat newCoat: CatCoat, dt: Double, active: Bool) {
         self.coat = newCoat
 
-        guard active, enabled, masterVolume > 0.01 else {
-            if lastSyncedClip != nil {
-                lastSyncedClip = nil
-            }
-            fadeOutAllLoops(immediate: !enabled)
-            stopFallVoice()
-            advanceLoopFades(dt: dt)
+        guard active else {
+            stopAllActivePlayback(clearLastClip: true)
             return
         }
 
         let now = CACurrentMediaTime()
+
+        guard soundPolicy.masterEnabled, masterVolume > 0.01 else {
+            if clip != lastSyncedClip {
+                lastSyncedClip = clip
+                if clip == .sleep {
+                    sleepEnteredAt = now
+                }
+            }
+            stopAllActivePlayback(clearLastClip: false)
+            return
+        }
 
         // 1. State transition triggers (`mV.change(O, oA)`)
         if clip != lastSyncedClip {
@@ -169,9 +178,11 @@ public final class SoundEngine {
             let isGrabNow = (clip == .stretch || clip == .drag)
             let wasGrabPrev = (prev == .stretch || prev == .drag)
             if isGrabNow && !wasGrabPrev {
-                playOneShot(.rub, rate: 1.0, vary: 0.10, gain: 1.0, group: "rub", gap: 0.06)
+                let grabCategory: CatSoundCategory = (clip == .drag) ? .click : .sleep
+                playOneShot(.rub, category: grabCategory, rate: 1.0, vary: 0.10, gain: 1.0, group: "rub", gap: 0.06)
             } else if wasGrabPrev && !isGrabNow && clip != .spinAndFall {
-                playOneShot(.drop, rate: 1.0, vary: 0.10, gain: 1.0, group: "drop", gap: 0.06)
+                let releaseCategory: CatSoundCategory = (prev == .drag) ? .click : .sleep
+                playOneShot(.drop, category: releaseCategory, rate: 1.0, vary: 0.10, gain: 1.0, group: "drop", gap: 0.06)
             }
 
             if clip == .spinAndFall {
@@ -187,30 +198,75 @@ public final class SoundEngine {
 
         // 2. Continuous loop states (`mV.frame(O)`)
         let rate = coatRate()
-        setLoop(.purr, active: clip == .purrAndTurn, rate: rate, fadeIn: 0.35, fadeOut: 0.60)
-        setLoop(.roll, active: clip == .roll, rate: 1.0, fadeIn: 0.08, fadeOut: 0.12)
-        setLoop(.sleep, active: clip == .sleep && (now - sleepEnteredAt) < 14.0, rate: rate, fadeIn: 1.20, fadeOut: 1.60)
+        setLoop(.purr, active: clip == .purrAndTurn && soundPolicy.allows(.shake), rate: rate, fadeIn: 0.35, fadeOut: 0.60)
+        setLoop(.roll, active: clip == .roll && soundPolicy.allows(.scroll), rate: 1.0, fadeIn: 0.08, fadeOut: 0.12)
+        setLoop(.sleep, active: clip == .sleep && soundPolicy.allows(.sleep) && (now - sleepEnteredAt) < 14.0, rate: rate, fadeIn: 1.20, fadeOut: 1.60)
 
         advanceLoopFades(dt: dt)
     }
 
     public func stopAll() {
-        purrPreviewStopWork?.cancel()
-        purrPreviewStopWork = nil
-        lastSyncedClip = nil
-        for v in oneShotVoices { v.player.stop() }
-        fallVoice.player.stop()
-        for ch in loopChannels.values {
-            ch.player.stop()
-            ch.isPlaying = false
-            ch.currentGain = 0
-            ch.targetGain = 0
-            ch.player.volume = 0
-        }
+        stopAllActivePlayback(clearLastClip: true)
         if isEngineStarted {
             engine.stop()
             isEngineStarted = false
         }
+    }
+
+    // MARK: - Policy & Mixer Helpers
+
+    private func applyMixerOutputVolume() {
+        let clamped = min(max(masterVolume, 0), 1)
+        engine.mainMixerNode.outputVolume = soundPolicy.masterEnabled ? clamped : 0
+    }
+
+    private func applySoundPolicyChange() {
+        applyMixerOutputVolume()
+        if !soundPolicy.masterEnabled {
+            stopAllActivePlayback(clearLastClip: false)
+            return
+        }
+        if !soundPolicy.allows(.scroll) {
+            stopLoop(.roll)
+        }
+        if !soundPolicy.allows(.shake) {
+            stopLoop(.purr)
+            stopFallVoice()
+            purrPreviewStopWork?.cancel()
+            purrPreviewStopWork = nil
+        }
+        if !soundPolicy.allows(.sleep) {
+            stopLoop(.sleep)
+        }
+        for voice in oneShotVoices {
+            if let cat = voice.activeCategory, !soundPolicy.allows(cat) {
+                voice.player.stop()
+                voice.activeCategory = nil
+            }
+        }
+    }
+
+    private func stopAllActivePlayback(clearLastClip: Bool) {
+        purrPreviewStopWork?.cancel()
+        purrPreviewStopWork = nil
+        if clearLastClip {
+            lastSyncedClip = nil
+        }
+        for v in oneShotVoices {
+            v.player.stop()
+            v.activeCategory = nil
+        }
+        stopFallVoice()
+        fadeOutAllLoops(immediate: true)
+    }
+
+    private func stopLoop(_ id: SoundID) {
+        guard let ch = loopChannels[id], ch.isPlaying else { return }
+        ch.player.stop()
+        ch.isPlaying = false
+        ch.currentGain = 0
+        ch.targetGain = 0
+        ch.player.volume = 0
     }
 
     // MARK: - Internal Playback Logic
@@ -238,6 +294,7 @@ public final class SoundEngine {
         }
         playOneShot(
             chosen,
+            category: .meow,
             rate: coatRate(),
             vary: 0.10,
             gain: 1.0,
@@ -247,7 +304,7 @@ public final class SoundEngine {
     }
 
     private func playFall() {
-        guard enabled, masterVolume > 0.01 else { return }
+        guard soundPolicy.allows(.shake), masterVolume > 0.01 else { return }
         ensureStarted()
         guard isEngineStarted, let buf = buffers[.fall] else { return }
         let now = CACurrentMediaTime()
@@ -268,11 +325,13 @@ public final class SoundEngine {
     }
 
     private func triggerPurrPreview() {
+        guard soundPolicy.allows(.shake), masterVolume > 0.01 else { return }
         guard let buf = loopBuffers[.purr] ?? buffers[.purr] else { return }
         purrPreviewStopWork?.cancel()
         let voice = oneShotVoices[nextVoiceIndex]
         nextVoiceIndex = (nextVoiceIndex + 1) % oneShotVoices.count
         voice.player.stop()
+        voice.activeCategory = .shake
         voice.varispeed.rate = coatRate()
         voice.player.volume = 0.9
         voice.player.scheduleBuffer(buf, at: nil, options: [], completionHandler: nil)
@@ -280,6 +339,7 @@ public final class SoundEngine {
 
         let work = DispatchWorkItem { [weak voice] in
             voice?.player.stop()
+            voice?.activeCategory = nil
         }
         purrPreviewStopWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: work)
@@ -287,13 +347,14 @@ public final class SoundEngine {
 
     private func playOneShot(
         _ id: SoundID,
+        category: CatSoundCategory,
         rate: Float,
         vary: Float,
         gain: Float,
         group: String,
         gap: Double
     ) {
-        guard enabled, masterVolume > 0.01 else { return }
+        guard soundPolicy.allows(category), masterVolume > 0.01 else { return }
         ensureStarted()
         guard isEngineStarted, let buf = buffers[id] else { return }
 
@@ -307,6 +368,7 @@ public final class SoundEngine {
         let voice = oneShotVoices[nextVoiceIndex]
         nextVoiceIndex = (nextVoiceIndex + 1) % oneShotVoices.count
         voice.player.stop()
+        voice.activeCategory = category
         voice.varispeed.rate = max(0.5, min(2.0, rate * jitter))
         voice.player.volume = gain
         voice.player.scheduleBuffer(buf, at: nil, options: [], completionHandler: nil)

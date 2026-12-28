@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import CoreGraphics
 @testable import CatCursorCore
 
@@ -590,5 +591,215 @@ final class CatCursorCoreTests: XCTestCase {
             }
         }
         XCTAssertNotNil(ctx.makeImage())
+    }
+
+    func testSoundPolicyMasterAndPerCategoryGating() {
+        let allCues: [CatSoundCue] = [
+            .pawTap(intensity: 0.8),
+            .rollWhoosh,
+            .meow(pitch: 1.0),
+            .purr,
+            .spinDizzy,
+            .wakeStretch
+        ]
+
+        var policy = CatSoundPolicy()
+        XCTAssertEqual(policy.enabledCategoryCount, CatSoundCategory.allCases.count)
+        for category in CatSoundCategory.allCases {
+            XCTAssertTrue(policy.allows(category))
+        }
+        for cue in allCues {
+            XCTAssertTrue(policy.allows(cue))
+        }
+
+        // Turning off click + scroll blocks only click and scroll cues while keeping others enabled
+        policy.clickEnabled = false
+        policy.scrollEnabled = false
+        XCTAssertEqual(policy.enabledCategoryCount, 3)
+        XCTAssertFalse(policy.allows(.click))
+        XCTAssertFalse(policy.allows(.pawTap(intensity: 0.72)))
+        XCTAssertFalse(policy.allows(.scroll))
+        XCTAssertFalse(policy.allows(.rollWhoosh))
+        XCTAssertTrue(policy.allows(.meow))
+        XCTAssertTrue(policy.allows(.meow(pitch: 1.05)))
+        XCTAssertTrue(policy.allows(.shake))
+        XCTAssertTrue(policy.allows(.purr))
+        XCTAssertTrue(policy.allows(.spinDizzy))
+        XCTAssertTrue(policy.allows(.sleep))
+        XCTAssertTrue(policy.allows(.wakeStretch))
+
+        // Turning off meow / shake / sleep gates only their corresponding cues
+        policy.meowEnabled = false
+        XCTAssertFalse(policy.allows(.meow(pitch: 0.85)))
+        policy.shakeEnabled = false
+        XCTAssertFalse(policy.allows(.purr))
+        XCTAssertFalse(policy.allows(.spinDizzy))
+        policy.sleepEnabled = false
+        XCTAssertFalse(policy.allows(.wakeStretch))
+        XCTAssertEqual(policy.enabledCategoryCount, 0)
+
+        // Master mute overrides all enabled category switches
+        var muted = CatSoundPolicy()
+        muted.masterEnabled = false
+        XCTAssertEqual(muted.enabledCategoryCount, 5)
+        for category in CatSoundCategory.allCases {
+            XCTAssertFalse(muted.allows(category))
+        }
+        for cue in allCues {
+            XCTAssertFalse(muted.allows(cue))
+        }
+    }
+
+    @MainActor
+    func testAppSettingsSoundPolicyPersistenceAndSynchronousDidChange() {
+        let suiteName = "catcursor.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Failed to create isolated UserDefaults suite")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertEqual(settings.soundPolicy, CatSoundPolicy())
+
+        var observedPolicies: [CatSoundPolicy] = []
+        var observedVolumes: [Double] = []
+        var cancellables: Set<AnyCancellable> = []
+        settings.didChange
+            .sink {
+                observedPolicies.append(settings.soundPolicy)
+                observedVolumes.append(settings.soundVolume)
+            }
+            .store(in: &cancellables)
+
+        // Each mutation must notify synchronously AFTER writing the new value
+        settings.clickSoundEnabled = false
+        XCTAssertEqual(observedPolicies.last?.clickEnabled, false)
+
+        settings.scrollSoundEnabled = false
+        XCTAssertEqual(observedPolicies.last?.scrollEnabled, false)
+
+        settings.soundVolume = 0.25
+        XCTAssertEqual(observedVolumes.last ?? -1, 0.25, accuracy: 1e-6)
+
+        settings.soundEnabled = false
+        XCTAssertEqual(observedPolicies.last?.masterEnabled, false)
+
+        // Reloading from the same UserDefaults preserves every sound toggle
+        let reloaded = AppSettings(defaults: defaults)
+        XCTAssertFalse(reloaded.soundEnabled)
+        XCTAssertFalse(reloaded.clickSoundEnabled)
+        XCTAssertFalse(reloaded.scrollSoundEnabled)
+        XCTAssertTrue(reloaded.meowSoundEnabled)
+        XCTAssertTrue(reloaded.shakeSoundEnabled)
+        XCTAssertTrue(reloaded.sleepSoundEnabled)
+        XCTAssertEqual(reloaded.soundVolume, 0.25, accuracy: 1e-6)
+    }
+
+    func testDisablingClickAndScrollSoundsPreservesAnimations() {
+        let policy = CatSoundPolicy(
+            masterEnabled: true,
+            clickEnabled: false,
+            scrollEnabled: false
+        )
+        let sm = CatStateMachine(initialPosition: CGPoint(x: 240, y: 240))
+
+        // Click still animates paw slap, but click audio cue is blocked by policy
+        sm.handleLeftClick(at: CGPoint(x: 240, y: 240))
+        let clickSnap = sm.tick(dt: 1.0 / 60.0)
+        XCTAssertEqual(clickSnap.clip, .leftPaw)
+        XCTAssertFalse(clickSnap.soundCues.isEmpty)
+        XCTAssertTrue(clickSnap.soundCues.allSatisfy { !policy.allows($0) })
+
+        // Drag still animates drag clip, while click/drag sound category is blocked
+        sm.handleLeftDrag(to: CGPoint(x: 210, y: 240))
+        let dragSnap = sm.tick(dt: 1.0 / 60.0)
+        XCTAssertEqual(dragSnap.clip, .drag)
+        XCTAssertFalse(policy.allows(.click))
+        sm.handleLeftUp()
+        _ = sm.tick(dt: 1.0 / 60.0)
+
+        // Scroll still animates 3D roll, while scroll sound category is blocked
+        sm.handleScroll(deltaX: 0, deltaY: 5.0, isPrecise: false, isMomentum: false)
+        let scrollSnap = sm.tick(dt: 1.0 / 60.0)
+        XCTAssertEqual(scrollSnap.clip, .roll)
+        XCTAssertFalse(policy.allows(.scroll))
+        XCTAssertTrue(scrollSnap.soundCues.allSatisfy { !policy.allows($0) })
+
+        // Volume meow remains both animated and audible
+        sm.handleVolumeChange(volume: 0.8, muted: false)
+        let meowSnap = sm.tick(dt: 1.0 / 60.0)
+        XCTAssertEqual(meowSnap.clip, .meow)
+        XCTAssertTrue(meowSnap.soundCues.contains(where: { policy.allows($0) }))
+    }
+
+    @MainActor
+    func testLanguageDefaultsToChinesePersistsAndEmitsDidChange() {
+        let suiteName = "catcursor.tests.lang.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Failed to create isolated UserDefaults suite")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertEqual(settings.language, .zhHans, "App should default to Simplified Chinese")
+
+        var observedLanguages: [AppLanguage] = []
+        var cancellables: Set<AnyCancellable> = []
+        settings.didChange
+            .sink {
+                observedLanguages.append(settings.language)
+            }
+            .store(in: &cancellables)
+
+        settings.toggleLanguage()
+        XCTAssertEqual(settings.language, .en)
+        XCTAssertEqual(observedLanguages, [.en])
+
+        let reloadedEn = AppSettings(defaults: defaults)
+        XCTAssertEqual(reloadedEn.language, .en)
+
+        reloadedEn.toggleLanguage()
+        XCTAssertEqual(reloadedEn.language, .zhHans)
+        let reloadedZh = AppSettings(defaults: defaults)
+        XCTAssertEqual(reloadedZh.language, .zhHans)
+    }
+
+    func testBilingualStringsAndEnumNamesCoverBothLanguages() {
+        let zh = AppStrings(language: .zhHans)
+        let en = AppStrings(language: .en)
+
+        XCTAssertNotEqual(zh.appName, en.appName)
+        XCTAssertNotEqual(zh.soundEffectsTitle, en.soundEffectsTitle)
+        XCTAssertNotEqual(zh.reactionsTitle, en.reactionsTitle)
+        XCTAssertNotEqual(zh.mechanismAndSprites, en.mechanismAndSprites)
+        XCTAssertNotEqual(zh.soundStatusPartial(enabled: 3, total: 5), en.soundStatusPartial(enabled: 3, total: 5))
+        XCTAssertNotEqual(zh.frameProgress(current: 1, total: 16), en.frameProgress(current: 1, total: 16))
+        XCTAssertNotEqual(zh.frameCountBadge(16), en.frameCountBadge(16))
+
+        for clip in CatClip.allCases {
+            XCTAssertFalse(clip.localizedName(in: .zhHans).isEmpty)
+            XCTAssertEqual(clip.localizedName(in: .en), clip.displayName)
+            XCTAssertNotEqual(clip.localizedName(in: .zhHans), clip.localizedName(in: .en))
+        }
+        for coat in CatCoat.allCases {
+            XCTAssertFalse(coat.localizedName(in: .zhHans).isEmpty)
+            XCTAssertEqual(coat.localizedName(in: .en), coat.displayName)
+            XCTAssertNotEqual(coat.localizedName(in: .zhHans), coat.localizedName(in: .en))
+        }
+        for mode in CursorFollowMode.allCases {
+            XCTAssertFalse(mode.localizedName(in: .zhHans).isEmpty)
+            XCTAssertEqual(mode.localizedName(in: .en), mode.displayName)
+            XCTAssertNotEqual(mode.localizedName(in: .zhHans), mode.localizedName(in: .en))
+        }
+        for style in PointerDotStyle.allCases {
+            XCTAssertFalse(style.localizedName(in: .zhHans).isEmpty)
+            XCTAssertEqual(style.localizedName(in: .en), style.displayName)
+            XCTAssertNotEqual(style.localizedName(in: .zhHans), style.localizedName(in: .en))
+        }
+        for category in CatSoundCategory.allCases {
+            XCTAssertFalse(category.localizedName(in: .zhHans).isEmpty)
+            XCTAssertEqual(category.localizedName(in: .en), category.displayName)
+            XCTAssertNotEqual(category.localizedName(in: .zhHans), category.localizedName(in: .en))
+        }
     }
 }

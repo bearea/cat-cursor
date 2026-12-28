@@ -22,8 +22,13 @@ public final class MechanismInspectorWindowController {
         self.onSandboxVolumeMeow = onSandboxVolumeMeow
     }
 
+    public func updateLanguage(_ language: AppLanguage) {
+        window?.title = AppStrings(language: language).appName
+    }
+
     public func show() {
         if let existing = window {
+            existing.title = AppStrings(language: settings.language).appName
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -41,7 +46,7 @@ public final class MechanismInspectorWindowController {
             backing: .buffered,
             defer: false
         )
-        win.title = "Cat cursor"
+        win.title = AppStrings(language: settings.language).appName
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = true
         win.backgroundColor = NSColor(red: 0.918, green: 0.918, blue: 0.918, alpha: 1.0)
@@ -61,12 +66,24 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
     case mechanism = "Mechanism"
 
     var id: String { rawValue }
+
+    func localizedTitle(in l10n: AppStrings) -> String {
+        switch self {
+        case .playground: return l10n.tabPlayground
+        case .spriteSheet: return l10n.tabSpriteSheet
+        case .mechanism: return l10n.tabMechanism
+        }
+    }
 }
 
 private struct MechanismInspectorRootView: View {
     @ObservedObject var settings: AppSettings
     let onPlayCue: (CatSoundCue) -> Void
     let onSandboxVolumeMeow: (Float) -> Void
+
+    private var l10n: AppStrings {
+        AppStrings(language: settings.language)
+    }
 
     @State private var selectedTab: InspectorTab = .mechanism
 
@@ -152,12 +169,31 @@ private struct MechanismInspectorRootView: View {
             HStack(spacing: 8) {
                 CatMiniPreview(coat: settings.coat, clip: .sit, progress: 0.0, yaw: -.pi / 4.0, ppuRatio: 0.50)
                     .frame(width: 30, height: 30)
-                Text("Cat cursor")
+                Text(l10n.appName)
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundStyle(CatTheme.ink)
             }
 
             Spacer()
+
+            // Language toggle pill
+            Button {
+                settings.toggleLanguage()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(settings.language.shortBadge)
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(CatTheme.paper, in: Capsule())
+                .overlay(Capsule().stroke(CatTheme.line, lineWidth: 1))
+                .foregroundStyle(CatTheme.ink)
+            }
+            .buttonStyle(.plain)
+            .help(l10n.switchLanguageTooltip)
 
             // Coat quick toggle pill
             Button {
@@ -167,7 +203,7 @@ private struct MechanismInspectorRootView: View {
                     Circle()
                         .fill(settings.coat == .black ? Color(red: 0.91, green: 0.52, blue: 0.18) : CatTheme.ink)
                         .frame(width: 10, height: 10)
-                    Text(settings.coat == .black ? "Orange cat" : "Black cat")
+                    Text(settings.coat == .black ? l10n.switchToOrangeCat : l10n.switchToBlackCat)
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .padding(.horizontal, 12)
@@ -185,7 +221,7 @@ private struct MechanismInspectorRootView: View {
                     Button {
                         selectedTab = tab
                     } label: {
-                        Text(tab.rawValue)
+                        Text(tab.localizedTitle(in: l10n))
                             .font(.system(size: 13, weight: active ? .bold : .medium))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
@@ -255,7 +291,7 @@ private struct MechanismInspectorRootView: View {
                             frameFloat = Double((currentFrameIndex + 1) % selectedClip.frameCount)
                         }
 
-                        Text("Frame \(currentFrameIndex + 1) of \(selectedClip.frameCount)")
+                        Text(l10n.frameProgress(current: currentFrameIndex + 1, total: selectedClip.frameCount))
                             .font(.system(size: 13, weight: .semibold, design: .monospaced))
                             .foregroundStyle(CatTheme.text)
                             .padding(.leading, 6)
@@ -297,7 +333,7 @@ private struct MechanismInspectorRootView: View {
                         Button {
                             showBonesLocal.toggle()
                         } label: {
-                            Text("Show bones")
+                            Text(l10n.showBones)
                                 .font(.system(size: 13, weight: .bold))
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
@@ -329,7 +365,7 @@ private struct MechanismInspectorRootView: View {
                     if clip == .purrAndTurn { onPlayCue(.purr) }
                     if clip == .spinAndFall { onPlayCue(.spinDizzy) }
                 } label: {
-                    Text(clip.displayName)
+                    Text(clip.localizedName(in: settings.language))
                         .font(.system(size: 13, weight: active ? .bold : .medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -386,14 +422,14 @@ private struct MechanismInspectorRootView: View {
             if let clip = inspectedSheetClip {
                 VStack(spacing: 14) {
                     HStack {
-                        Text(clip.displayName)
+                        Text(clip.localizedName(in: settings.language))
                             .font(.system(size: 18, weight: .bold, design: .rounded))
                             .foregroundStyle(CatTheme.ink)
                         Spacer()
                         Button {
                             inspectedSheetClip = nil
                         } label: {
-                            Text("All animations")
+                            Text(l10n.allAnimations)
                                 .font(.system(size: 13, weight: .semibold))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
@@ -446,11 +482,11 @@ private struct MechanismInspectorRootView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack {
-                                        Text(clip.displayName)
+                                        Text(clip.localizedName(in: settings.language))
                                             .font(.system(size: 13, weight: .bold))
                                             .foregroundStyle(CatTheme.ink)
                                         Spacer()
-                                        Text("\(clip.frameCount)f")
+                                        Text(l10n.frameCountBadge(clip.frameCount))
                                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                                             .foregroundStyle(CatTheme.text)
                                     }
@@ -505,7 +541,7 @@ private struct PlaygroundSandboxView: View {
 
                 // Subtle instruction hint
                 VStack {
-                    Text("Move, click, scroll, shake, bat the yarn ball, or slide volume to hear a meow")
+                    Text(AppStrings(language: settings.language).playgroundHint)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(CatTheme.text)
                         .padding(.top, 16)
