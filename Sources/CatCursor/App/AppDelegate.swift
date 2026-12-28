@@ -12,10 +12,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let overlayWindow = CatOverlayWindow()
     private let pointerDotWindow = PointerDotWindow()
     private let inputMonitor = InputMonitor()
+    private let focusedInputMonitor = FocusedInputMonitor()
     private let volumeMonitor = VolumeMonitor()
     private let soundEngine = SoundEngine()
     private var inspectorController: MechanismInspectorWindowController?
     private var cachedCornerAnchor: CGPoint
+    private var trustPollFrameCounter: Int = 0
 
     public override init() {
         let settings = AppSettings()
@@ -30,7 +32,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 reactToVolume: settings.reactToVolume,
                 reactToShake: settings.reactToShake,
                 reactToScroll: settings.reactToScroll,
-                idleSleepEnabled: settings.idleSleepEnabled
+                idleSleepEnabled: settings.idleSleepEnabled,
+                avoidTypingInput: settings.avoidTypingInput
             ),
             followMode: settings.followMode,
             pixelsPerUnit: ppu,
@@ -79,6 +82,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         frameTimer?.invalidate()
         inputMonitor.stop()
+        focusedInputMonitor.stop()
         volumeMonitor.stop()
         soundEngine.stopAll()
         overlayWindow.hide()
@@ -103,6 +107,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshPopoverContent() {
+        _ = inputMonitor.refreshAccessibilityTrustIfNeeded()
         let view = MenuBarPopoverView(
             settings: settings,
             isAccessibilityTrusted: inputMonitor.isAccessibilityTrusted,
@@ -176,8 +181,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             reactToVolume: settings.reactToVolume,
             reactToShake: settings.reactToShake,
             reactToScroll: settings.reactToScroll,
-            idleSleepEnabled: settings.idleSleepEnabled
+            idleSleepEnabled: settings.idleSleepEnabled,
+            avoidTypingInput: settings.avoidTypingInput
         )
+        if !settings.isEnabled || !settings.avoidTypingInput {
+            focusedInputMonitor.resetSession()
+            stateMachine.clearTypingAvoidance()
+        }
         statusItem?.button?.image = MenuBarIconRenderer.makeMenuBarTemplateIcon(isPaused: !settings.isEnabled)
         statusItem?.button?.toolTip = AppStrings(language: settings.language).appName
         inspectorController?.updateLanguage(settings.language)
@@ -206,10 +216,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         inputMonitor.onLeftClick = { [weak self] point in
             guard let self, self.settings.isEnabled else { return }
+            self.focusedInputMonitor.resetSession()
             self.stateMachine.handleLeftClick(at: point)
         }
         inputMonitor.onLeftDrag = { [weak self] point in
             guard let self, self.settings.isEnabled else { return }
+            self.focusedInputMonitor.resetSession()
             self.stateMachine.handleLeftDrag(to: point)
         }
         inputMonitor.onLeftUp = { [weak self] in
@@ -218,14 +230,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         inputMonitor.onRightClick = { [weak self] in
             guard let self, self.settings.isEnabled else { return }
+            self.focusedInputMonitor.resetSession()
             self.stateMachine.handleRightClick()
         }
         inputMonitor.onMiddleClick = { [weak self] in
             guard let self, self.settings.isEnabled else { return }
+            self.focusedInputMonitor.resetSession()
             self.stateMachine.handleMiddleClick()
         }
         inputMonitor.onScroll = { [weak self] dx, dy, isPrecise, isMomentum in
             guard let self, self.settings.isEnabled else { return }
+            self.focusedInputMonitor.resetSession()
             self.stateMachine.handleScroll(
                 deltaX: dx,
                 deltaY: dy,
@@ -233,10 +248,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 isMomentum: isMomentum
             )
         }
+        inputMonitor.onTypingKeyDown = { [weak self] in
+            guard let self, self.settings.isEnabled, self.settings.avoidTypingInput else { return }
+            self.focusedInputMonitor.notifyTypingKeystroke(pointerLocation: NSEvent.mouseLocation)
+        }
+        inputMonitor.onEscapeKeyDown = { [weak self] in
+            guard let self else { return }
+            self.focusedInputMonitor.resetSession()
+            self.stateMachine.clearTypingAvoidance()
+        }
         inputMonitor.onTogglePauseHotkey = { [weak self] in
             self?.settings.isEnabled.toggle()
         }
         inputMonitor.start()
+
+        focusedInputMonitor.onAvoidanceZone = { [weak self] zone in
+            guard let self, self.settings.isEnabled, self.settings.avoidTypingInput else { return }
+            self.stateMachine.handleTypingAvoidance(zone)
+        }
+        focusedInputMonitor.onClearAvoidance = { [weak self] in
+            self?.stateMachine.clearTypingAvoidance()
+        }
+        focusedInputMonitor.start()
 
         volumeMonitor.onVolumeChange = { [weak self] volume, muted in
             guard let self, self.settings.isEnabled else { return }
@@ -265,6 +298,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard settings.isEnabled else { return }
 
+        // Periodically detect newly granted Accessibility trust so global typing/click monitors activate live.
+        if inputMonitor.needsAccessibilityTrustRefresh {
+            trustPollFrameCounter += 1
+            if trustPollFrameCounter >= 120 {
+                trustPollFrameCounter = 0
+                _ = inputMonitor.refreshAccessibilityTrustIfNeeded()
+            }
+        } else if trustPollFrameCounter != 0 {
+            trustPollFrameCounter = 0
+        }
+
         let pointer = NSEvent.mouseLocation
         let ppu = CatOverlayWindow.basePixelsPerUnit * settings.sizeScale
 
@@ -280,7 +324,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             cornerAnchor: cachedCornerAnchor
         )
 
+        let wasAvoidingTyping = stateMachine.isAvoidingTypingInput
         let snapshot = stateMachine.tick(dt: dt)
+        if wasAvoidingTyping && !snapshot.isAvoidingTypingInput {
+            focusedInputMonitor.resetSession()
+        }
         if snapshot.didActivateFollowFromCorner && !settings.followMode.followsCursor {
             settings.activateCursorFollow()
             stateMachine.updatePointer(
@@ -313,7 +361,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         pointerDotWindow.update(
             pointerScreenPos: pointer,
             style: settings.pointerDotStyle,
-            enabled: settings.isEnabled && settings.followMode.followsCursor
+            enabled: settings.isEnabled && settings.followMode.followsCursor && !snapshot.isAvoidingTypingInput
         )
     }
 }

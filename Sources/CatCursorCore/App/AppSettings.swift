@@ -29,6 +29,7 @@ public final class AppSettings: ObservableObject {
         static let reactToShake = "catcursor.reactToShake"
         static let reactToScroll = "catcursor.reactToScroll"
         static let idleSleepEnabled = "catcursor.idleSleepEnabled"
+        static let avoidTypingInput = "catcursor.avoidTypingInput"
         static let showBones = "catcursor.showBones"
     }
 
@@ -160,6 +161,13 @@ public final class AppSettings: ObservableObject {
         }
     }
 
+    @Published public var avoidTypingInput: Bool {
+        didSet {
+            defaults.set(avoidTypingInput, forKey: Keys.avoidTypingInput)
+            didChange.send()
+        }
+    }
+
     @Published public var showBones: Bool {
         didSet {
             defaults.set(showBones, forKey: Keys.showBones)
@@ -211,6 +219,7 @@ public final class AppSettings: ObservableObject {
         self.reactToShake = defaults.object(forKey: Keys.reactToShake) as? Bool ?? true
         self.reactToScroll = defaults.object(forKey: Keys.reactToScroll) as? Bool ?? true
         self.idleSleepEnabled = defaults.object(forKey: Keys.idleSleepEnabled) as? Bool ?? true
+        self.avoidTypingInput = defaults.object(forKey: Keys.avoidTypingInput) as? Bool ?? true
         self.showBones = defaults.object(forKey: Keys.showBones) as? Bool ?? false
     }
 

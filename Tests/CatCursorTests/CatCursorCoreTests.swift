@@ -1190,4 +1190,280 @@ final class CatCursorCoreTests: XCTestCase {
         reloaded.activateCursorFollow()
         XCTAssertEqual(reloaded.followMode, .onPointer)
     }
+
+    func testAXRectToCocoaConversionAcrossPrimaryAndSecondaryDisplays() {
+        let primaryHeight: CGFloat = 900.0
+
+        // Primary display (AX y=50, height=40 -> Cocoa y=810, top=850)
+        let primaryAX = CGRect(x: 120, y: 50, width: 320, height: 40)
+        let primaryCocoa = TypingAvoidanceGeometry.axRectToCocoa(primaryAX, primaryScreenHeight: primaryHeight)
+        XCTAssertEqual(primaryCocoa, CGRect(x: 120, y: 810, width: 320, height: 40))
+
+        // Secondary display positioned ABOVE primary (AX y in [-1080, 0] -> Cocoa y in [900, 1980])
+        let upperAX = CGRect(x: 200, y: -980, width: 400, height: 40)
+        let upperCocoa = TypingAvoidanceGeometry.axRectToCocoa(upperAX, primaryScreenHeight: primaryHeight)
+        XCTAssertEqual(upperCocoa, CGRect(x: 200, y: 1840, width: 400, height: 40))
+
+        // Secondary display positioned BELOW primary (AX y in [900, 1980] -> Cocoa y in [-1080, 0])
+        let lowerAX = CGRect(x: 150, y: 1000, width: 260, height: 40)
+        let lowerCocoa = TypingAvoidanceGeometry.axRectToCocoa(lowerAX, primaryScreenHeight: primaryHeight)
+        XCTAssertEqual(lowerCocoa, CGRect(x: 150, y: -140, width: 260, height: 40))
+    }
+
+    func testTypingAvoidanceZoneCompactBoxVsLargeEditorCorridor() {
+        let screen = CGRect(x: 0, y: 70, width: 1440, height: 805)
+
+        // 1. Compact input box -> avoids the entire input box
+        let searchBox = CGRect(x: 420, y: 460, width: 480, height: 44)
+        let searchCaret = CGRect(x: 560, y: 472, width: 2, height: 20)
+        let compactZone = TypingAvoidanceGeometry.resolveZone(
+            elementRect: searchBox,
+            caretRect: searchCaret,
+            fallbackPointer: CGPoint(x: 560, y: 480),
+            screenVisibleFrame: screen
+        )
+        XCTAssertNotNil(compactZone)
+        XCTAssertEqual(compactZone?.exclusionRect, searchBox)
+        XCTAssertEqual(compactZone?.focusPoint.x ?? 0, searchCaret.midX, accuracy: 0.5)
+
+        // 2. Large multi-line editor WITH caret -> avoids a focused IME-aware corridor around caret (not whole window!)
+        let editorBox = CGRect(x: 60, y: 90, width: 1300, height: 740)
+        let editorCaret = CGRect(x: 480, y: 420, width: 2, height: 22)
+        let editorZone = TypingAvoidanceGeometry.resolveZone(
+            elementRect: editorBox,
+            caretRect: editorCaret,
+            fallbackPointer: CGPoint(x: 480, y: 430),
+            screenVisibleFrame: screen
+        )
+        XCTAssertNotNil(editorZone)
+        if let excl = editorZone?.exclusionRect {
+            XCTAssertTrue(excl.contains(editorCaret), "Corridor must cover the active caret")
+            XCTAssertLessThan(excl.width, 500.0, "Large editor corridor should stay focused around the caret")
+            XCTAssertLessThan(excl.height, 180.0, "Large editor corridor should not cover the entire editor height")
+            XCTAssertLessThanOrEqual(excl.minY, editorCaret.minY - 60.0, "Corridor must leave IME clearance below the caret")
+        }
+
+        // 3. Maximized large editor WITHOUT caret -> uses local pointer corridor instead of trapping the cat
+        let noCaretZone = TypingAvoidanceGeometry.resolveZone(
+            elementRect: editorBox,
+            caretRect: nil,
+            fallbackPointer: CGPoint(x: 700, y: 450),
+            screenVisibleFrame: screen
+        )
+        XCTAssertNotNil(noCaretZone)
+        XCTAssertLessThan(noCaretZone?.exclusionRect.width ?? 9999, 500.0)
+        XCTAssertLessThan(noCaretZone?.exclusionRect.height ?? 9999, 220.0)
+    }
+
+    func testTypingAvoidanceSafeAnchorPrefersAboveHandlesTopBarAndKeepsHysteresis() {
+        let screen = CGRect(x: 0, y: 70, width: 1440, height: 805)
+        let ppu = 46.0
+
+        // 1. Mid-screen input box: cat inside box moves strictly outside forbidden rect & prefers ABOVE (IME-safe)
+        let midBox = CGRect(x: 500, y: 380, width: 420, height: 44)
+        let insidePt = CGPoint(x: 680, y: 400)
+        let forbiddenMid = TypingAvoidanceGeometry.forbiddenBodyCenterRect(for: midBox, pixelsPerUnit: ppu)
+        let safeScreen = TypingAvoidanceGeometry.safeScreenBounds(in: screen, pixelsPerUnit: ppu)
+
+        let refuge = TypingAvoidanceGeometry.computeSafeAvoidanceAnchor(
+            desiredCenter: insidePt,
+            currentPosition: insidePt,
+            currentAvoidanceAnchor: nil,
+            exclusionRect: midBox,
+            screenVisibleFrame: screen,
+            pixelsPerUnit: ppu
+        )
+        XCTAssertNotNil(refuge)
+        if let refuge {
+            XCTAssertFalse(forbiddenMid.contains(refuge), "Refuge must stay strictly outside forbidden body rect")
+            XCTAssertTrue(safeScreen.insetBy(dx: -1.0, dy: -1.0).contains(refuge), "Refuge must stay inside safe screen bounds")
+            XCTAssertGreaterThan(refuge.y, midBox.maxY, "Mid-screen box should prefer perching ABOVE away from IME popup")
+
+            // Hysteresis: slight caret movement keeps the exact same refuge with zero jitter!
+            let shiftedBox = midBox.offsetBy(dx: 24, dy: 0)
+            let stableRefuge = TypingAvoidanceGeometry.computeSafeAvoidanceAnchor(
+                desiredCenter: insidePt,
+                currentPosition: refuge,
+                currentAvoidanceAnchor: refuge,
+                exclusionRect: shiftedBox,
+                screenVisibleFrame: screen,
+                pixelsPerUnit: ppu
+            )
+            XCTAssertEqual(stableRefuge, refuge, "Existing clear refuge must remain locked while typing to prevent jitter")
+        }
+
+        // 2. Top-edge browser URL bar (too close to menu bar to perch above): picks valid on-screen side/below refuge
+        let topBar = CGRect(x: 320, y: 825, width: 800, height: 34)
+        let forbiddenTop = TypingAvoidanceGeometry.forbiddenBodyCenterRect(for: topBar, pixelsPerUnit: ppu)
+        let topRefuge = TypingAvoidanceGeometry.computeSafeAvoidanceAnchor(
+            desiredCenter: CGPoint(x: 720, y: 838),
+            currentPosition: CGPoint(x: 720, y: 838),
+            currentAvoidanceAnchor: nil,
+            exclusionRect: topBar,
+            screenVisibleFrame: screen,
+            pixelsPerUnit: ppu
+        )
+        XCTAssertNotNil(topRefuge)
+        if let topRefuge {
+            XCTAssertFalse(forbiddenTop.contains(topRefuge), "Top-bar refuge must stay outside forbidden rect")
+            XCTAssertTrue(safeScreen.insetBy(dx: -1.0, dy: -1.0).contains(topRefuge), "Top-bar refuge must never clip above menu bar")
+        }
+
+        // 3. Cat already far away from input box -> returns nil (no unnecessary movement)
+        let farAway = TypingAvoidanceGeometry.computeSafeAvoidanceAnchor(
+            desiredCenter: CGPoint(x: 120, y: 180),
+            currentPosition: CGPoint(x: 120, y: 180),
+            currentAvoidanceAnchor: nil,
+            exclusionRect: midBox,
+            screenVisibleFrame: screen,
+            pixelsPerUnit: ppu
+        )
+        XCTAssertNil(farAway, "Cat already clear of the input box should not be disturbed")
+    }
+
+    func testCatStateMachineDodgesInputBoxSmoothlyWakesFromSleepAndResumesOnMouseMove() {
+        let ppu = 46.0
+        let dt = 1.0 / 60.0
+        let screen = CGRect(x: 0, y: 70, width: 1440, height: 805)
+        let inputBox = CGRect(x: 500, y: 380, width: 420, height: 48)
+        let clickPoint = CGPoint(x: 680, y: 404)
+
+        let sm = CatStateMachine(initialPosition: clickPoint, followMode: .onPointer, pixelsPerUnit: ppu)
+        sm.triggerManualClip(.sleep)
+        _ = sm.tick(dt: dt)
+        XCTAssertEqual(sm.currentClip, .sleep)
+
+        let zone = TypingAvoidanceZone(
+            exclusionRect: inputBox,
+            screenVisibleFrame: screen,
+            focusPoint: clickPoint
+        )
+        sm.handleTypingAvoidance(zone)
+        XCTAssertTrue(sm.isAvoidingTypingInput)
+
+        let forbidden = TypingAvoidanceGeometry.forbiddenBodyCenterRect(for: inputBox, pixelsPerUnit: ppu)
+        var prevPos = sm.position
+        var maxFrameJump = 0.0
+        var sawLocomotion = false
+        var sawSettledSit = false
+
+        for step in 0..<240 { // 4 seconds while typing keeps arriving every ~0.5s
+            if step % 30 == 0 {
+                let updatedZone = TypingAvoidanceZone(
+                    exclusionRect: inputBox,
+                    screenVisibleFrame: screen,
+                    focusPoint: CGPoint(x: clickPoint.x + CGFloat(step / 6), y: clickPoint.y)
+                )
+                sm.handleTypingAvoidance(updatedZone)
+            }
+            let snap = sm.tick(dt: dt)
+            XCTAssertTrue(snap.isAvoidingTypingInput)
+            let jump = hypot(Double(snap.position.x - prevPos.x), Double(snap.position.y - prevPos.y))
+            maxFrameJump = max(maxFrameJump, jump)
+            prevPos = snap.position
+            if snap.clip == .walk || snap.clip == .run {
+                sawLocomotion = true
+            }
+            if snap.clip == .sit && sm.isSettledAtCanonicalPerch {
+                sawSettledSit = true
+            }
+            XCTAssertNotEqual(snap.clip, .sleep, "Active typing should keep cat watching attentively rather than falling asleep")
+        }
+
+        XCTAssertTrue(sawLocomotion, "Cat should smoothly walk/trot out of the input box")
+        XCTAssertLessThan(maxFrameJump, 22.0, "Cat must step out smoothly without teleporting")
+        XCTAssertFalse(forbidden.contains(sm.position), "Cat must end strictly outside the input box exclusion region")
+        XCTAssertTrue(sawSettledSit, "Cat should settle and sit calmly beside the input box")
+
+        // Small <18pt trackpad palm-brush jitter must NOT break typing avoidance
+        sm.updatePointer(CGPoint(x: clickPoint.x + 10, y: clickPoint.y + 4), followMode: .onPointer, pixelsPerUnit: ppu)
+        let jitterSnap = sm.tick(dt: dt)
+        XCTAssertTrue(jitterSnap.isAvoidingTypingInput, "Tiny pointer jitter while typing must not cancel avoidance")
+
+        // Intentional >=18pt mouse movement immediately resumes cursor following!
+        let movedPointer = CGPoint(x: clickPoint.x + 60, y: clickPoint.y)
+        sm.updatePointer(movedPointer, followMode: .onPointer, pixelsPerUnit: ppu)
+        let resumeSnap = sm.tick(dt: dt)
+        XCTAssertFalse(resumeSnap.isAvoidingTypingInput, "Intentional mouse move should immediately exit typing avoidance")
+        XCTAssertFalse(sm.isAvoidingTypingInput)
+    }
+
+    func testTypingAvoidanceInCornerRestOnlyMovesWhenOverlappingCorner() {
+        let ppu = 46.0
+        let dt = 1.0 / 60.0
+        let screen = CGRect(x: 0, y: 70, width: 1440, height: 805)
+        let corner = CatStateMachine.cornerAnchor(in: screen, pixelsPerUnit: ppu)
+
+        let sm = CatStateMachine(
+            initialPosition: corner,
+            followMode: .cornerRest,
+            pixelsPerUnit: ppu,
+            cornerAnchor: corner
+        )
+
+        // 1. Distant upper-left input box does NOT disturb the bottom-right corner cat
+        let distantZone = TypingAvoidanceZone(
+            exclusionRect: CGRect(x: 140, y: 680, width: 420, height: 44),
+            screenVisibleFrame: screen
+        )
+        sm.handleTypingAvoidance(distantZone)
+        let distantSnap = sm.tick(dt: dt)
+        XCTAssertFalse(distantSnap.isAvoidingTypingInput)
+        XCTAssertEqual(distantSnap.position.x, corner.x, accuracy: 1.5)
+        XCTAssertEqual(distantSnap.position.y, corner.y, accuracy: 1.5)
+
+        // 2. Bottom-right chat box overlapping the corner makes the cat scoot clear of the box
+        let cornerChatBox = CGRect(x: corner.x - 160, y: corner.y - 20, width: 220, height: 64)
+        let overlapZone = TypingAvoidanceZone(
+            exclusionRect: cornerChatBox,
+            screenVisibleFrame: screen
+        )
+        let forbidden = TypingAvoidanceGeometry.forbiddenBodyCenterRect(for: cornerChatBox, pixelsPerUnit: ppu)
+        sm.handleTypingAvoidance(overlapZone)
+        XCTAssertTrue(sm.isAvoidingTypingInput)
+
+        for _ in 0..<180 {
+            _ = sm.tick(dt: dt)
+        }
+        XCTAssertFalse(forbidden.contains(sm.position), "Corner cat must clear an overlapping bottom-right input box")
+
+        // Clearing avoidance returns the cat smoothly back to its corner anchor
+        sm.clearTypingAvoidance()
+        for _ in 0..<240 {
+            _ = sm.tick(dt: dt)
+        }
+        XCTAssertEqual(sm.position.x, corner.x, accuracy: 2.5)
+        XCTAssertEqual(sm.position.y, corner.y, accuracy: 2.5)
+    }
+
+    @MainActor
+    func testAvoidTypingInputSettingPersistenceAndBilingualStrings() {
+        let suiteName = "catcursor.tests.typing.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Failed to create isolated UserDefaults suite")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertTrue(settings.avoidTypingInput, "Typing avoidance should default to enabled")
+
+        var observed: [Bool] = []
+        var cancellables: Set<AnyCancellable> = []
+        settings.didChange
+            .sink { observed.append(settings.avoidTypingInput) }
+            .store(in: &cancellables)
+
+        settings.avoidTypingInput = false
+        XCTAssertEqual(observed, [false])
+
+        let reloaded = AppSettings(defaults: defaults)
+        XCTAssertFalse(reloaded.avoidTypingInput)
+
+        let zh = AppStrings(language: .zhHans)
+        let en = AppStrings(language: .en)
+        XCTAssertFalse(zh.reactionAvoidTyping.isEmpty)
+        XCTAssertFalse(en.reactionAvoidTyping.isEmpty)
+        XCTAssertNotEqual(zh.reactionAvoidTyping, en.reactionAvoidTyping)
+        XCTAssertNotEqual(zh.grantAccessibility, en.grantAccessibility)
+    }
 }

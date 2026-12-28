@@ -79,6 +79,7 @@ public struct AppStrings: Sendable {
     public var reactionShakeTricks: String { pick("晃动卖萌", "Shake tricks") }
     public var reactionScrollRoll: String { pick("滚轮翻滚", "Scroll roll") }
     public var reactionIdleNap: String { pick("闲置打盹", "Idle nap") }
+    public var reactionAvoidTyping: String { pick("打字避让", "Avoid typing") }
 
     // MARK: - Quick Triggers & Footer
 
@@ -91,7 +92,7 @@ public struct AppStrings: Sendable {
     public var quickSleep: String { pick("睡觉", "Sleep") }
 
     public var grantAccessibility: String {
-        pick("授予辅助功能权限以响应全局点击", "Grant Accessibility for global clicks in all apps")
+        pick("授予辅助功能权限以支持全局点击与打字避让", "Grant Accessibility for global clicks & typing avoidance")
     }
     public var mechanismAndSprites: String { pick("机制与精灵表", "Mechanism & Sprites") }
     public var quit: String { pick("退出", "Quit") }

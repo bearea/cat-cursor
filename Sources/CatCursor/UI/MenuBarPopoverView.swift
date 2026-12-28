@@ -429,6 +429,8 @@ public struct MenuBarPopoverView: View {
                     reactionChip(title: l10n.reactionScrollRoll, icon: "computermouse", isOn: $settings.reactToScroll)
                     reactionChip(title: l10n.reactionIdleNap, icon: "moon.zzz", isOn: $settings.idleSleepEnabled)
                 }
+
+                reactionChip(title: l10n.reactionAvoidTyping, icon: "keyboard", isOn: $settings.avoidTypingInput)
             }
         }
         .padding(11)

@@ -7,17 +7,20 @@ public struct CatBehaviorConfig: Equatable, Sendable {
     public var reactToShake: Bool
     public var reactToScroll: Bool
     public var idleSleepEnabled: Bool
+    public var avoidTypingInput: Bool
 
     public init(
         reactToVolume: Bool = true,
         reactToShake: Bool = true,
         reactToScroll: Bool = true,
-        idleSleepEnabled: Bool = true
+        idleSleepEnabled: Bool = true,
+        avoidTypingInput: Bool = true
     ) {
         self.reactToVolume = reactToVolume
         self.reactToShake = reactToShake
         self.reactToScroll = reactToScroll
         self.idleSleepEnabled = idleSleepEnabled
+        self.avoidTypingInput = avoidTypingInput
     }
 }
 
@@ -32,6 +35,8 @@ public struct CatFrameSnapshot: Sendable {
     /// One-frame pulse emitted when fast wide-range shaking in `.cornerRest` completes
     /// head-tracking and requests activating cursor-following mode.
     public let didActivateFollowFromCorner: Bool
+    /// True while the cat is actively holding a safe refuge outside a focused typing input box.
+    public let isAvoidingTypingInput: Bool
 
     public init(
         position: CGPoint,
@@ -40,7 +45,8 @@ public struct CatFrameSnapshot: Sendable {
         progress: Double,
         pose: CatPose,
         soundCues: [CatSoundCue],
-        didActivateFollowFromCorner: Bool = false
+        didActivateFollowFromCorner: Bool = false,
+        isAvoidingTypingInput: Bool = false
     ) {
         self.position = position
         self.yaw = yaw
@@ -49,6 +55,7 @@ public struct CatFrameSnapshot: Sendable {
         self.pose = pose
         self.soundCues = soundCues
         self.didActivateFollowFromCorner = didActivateFollowFromCorner
+        self.isAvoidingTypingInput = isAvoidingTypingInput
     }
 }
 
@@ -157,6 +164,8 @@ public final class CatStateMachine: @unchecked Sendable {
     public var isSettledAtCanonicalPerch: Bool { perchState == .settled }
     /// True during the intermediate flat-lidded drowsy sitting phase right before lying down.
     public private(set) var isDrowsySitting: Bool = false
+    /// True while the cat has stepped aside to avoid overlapping a focused typing input box.
+    public private(set) var isAvoidingTypingInput: Bool = false
 
     /// Fast-attack / soft-release pointer velocity (`pt/s`) driving crisp Walk vs Run distinction.
     public private(set) var smoothedPointerSpeed: Double = 0.0
@@ -184,6 +193,13 @@ public final class CatStateMachine: @unchecked Sendable {
     private var cornerWaveUsesVerticalAxis: Bool = false
     private var pendingCornerRecallActivation: Bool = false
     private var pendingCornerRecallPounce: Bool = false
+
+    // Typing input-box avoidance state
+    private var typingAvoidanceZone: TypingAvoidanceZone? = nil
+    private var typingAvoidanceAnchor: CGPoint? = nil
+    private var typingAvoidancePointerAnchor: CGPoint = .zero
+    private var typingAvoidanceWatchingYaw: Double = CatStateMachine.canonicalRestYaw
+    private var typingAvoidanceIdleClock: Double = 0.0
 
     private var previousPose: CatPose = .neutralStanding()
     private var lastEvaluatedPose: CatPose = .neutralStanding()
@@ -315,6 +331,7 @@ public final class CatStateMachine: @unchecked Sendable {
 
     public func handleLeftClick(at point: CGPoint? = nil) {
         if let point { pointerPosition = point }
+        clearTypingAvoidance()
         if isCornerRestMode {
             if isPointerNearCornerCat(pointerPosition) {
                 triggerCornerInPlaceTap(clip: .leftPaw, intensity: 0.72)
@@ -329,6 +346,7 @@ public final class CatStateMachine: @unchecked Sendable {
 
     public func handleLeftDrag(to point: CGPoint) {
         pointerPosition = point
+        clearTypingAvoidance()
         if isCornerRestMode {
             return
         }
@@ -366,6 +384,7 @@ public final class CatStateMachine: @unchecked Sendable {
     }
 
     public func handleRightClick() {
+        clearTypingAvoidance()
         if isCornerRestMode {
             if isPointerNearCornerCat(pointerPosition) {
                 triggerCornerInPlaceTap(clip: .rightPaw, intensity: 0.88)
@@ -376,6 +395,7 @@ public final class CatStateMachine: @unchecked Sendable {
     }
 
     public func handleMiddleClick() {
+        clearTypingAvoidance()
         if isCornerRestMode {
             if isPointerNearCornerCat(pointerPosition) {
                 triggerCornerInPlaceTap(clip: .bothPaws, intensity: 1.0)
@@ -383,6 +403,105 @@ public final class CatStateMachine: @unchecked Sendable {
             return
         }
         triggerClickAction(clip: .bothPaws, intensity: 1.0)
+    }
+
+    /// Reports a focused typing input-box or caret exclusion zone so the cat politely steps aside
+    /// instead of covering what the user is typing.
+    public func handleTypingAvoidance(_ zone: TypingAvoidanceZone) {
+        guard config.avoidTypingInput else {
+            clearTypingAvoidance()
+            return
+        }
+        guard !isDragging else { return }
+
+        typingAvoidanceZone = zone
+        typingAvoidancePointerAnchor = pointerPosition
+        typingAvoidanceIdleClock = 0.0
+
+        let desiredNormal: CGPoint = isCornerRestMode
+            ? cornerAnchor
+            : canonicalPerchCenter(for: pointerPosition)
+
+        guard let safeAnchor = TypingAvoidanceGeometry.computeSafeAvoidanceAnchor(
+            desiredCenter: desiredNormal,
+            currentPosition: position,
+            currentAvoidanceAnchor: isAvoidingTypingInput ? typingAvoidanceAnchor : nil,
+            exclusionRect: zone.exclusionRect,
+            screenVisibleFrame: zone.screenVisibleFrame,
+            pixelsPerUnit: pixelsPerUnit
+        ) else {
+            if isAvoidingTypingInput {
+                clearTypingAvoidance()
+            }
+            return
+        }
+
+        let anchorChanged = typingAvoidanceAnchor.map {
+            hypot(Double($0.x - safeAnchor.x), Double($0.y - safeAnchor.y)) > 2.0
+        } ?? true
+
+        let enteringAvoidance = !isAvoidingTypingInput
+        typingAvoidanceAnchor = safeAnchor
+        typingAvoidanceWatchingYaw = TypingAvoidanceGeometry.watchingYaw(from: safeAnchor, toward: zone.focusPoint)
+        isAvoidingTypingInput = true
+
+        if enteringAvoidance || anchorChanged {
+            isFascinatedTracking = false
+            isPouncing = false
+            pendingClick = nil
+            isAutonomousCornerWake = false
+            cornerRecallTrackTime = 0.0
+            pendingCornerRecallActivation = false
+            pendingCornerRecallPounce = false
+            stopRollImmediately()
+            motionSamples.removeAll(keepingCapacity: true)
+
+            let dist = hypot(Double(safeAnchor.x - position.x), Double(safeAnchor.y - position.y))
+            if dist > 4.5 {
+                perchState = .none
+                idleDuration = 0.0
+                cornerPhaseElapsed = 0.0
+                isDrowsySitting = false
+                drowsySitFactor = 0.0
+                if currentClip == .sleep || currentClip == .lieDown || activeOneShot != nil {
+                    activeOneShot = nil
+                }
+                isRunningMode = dist >= 135.0
+                runMomentumHold = isRunningMode ? 0.18 : 0.0
+                switchClip(to: isRunningMode ? .run : .walk, blendDuration: 0.07)
+            } else if enteringAvoidance {
+                perchState = .walkingToPerch
+                orbitDesiredYaw = yaw
+                yawVelocity = 0.0
+                idleDuration = 0.0
+                isDrowsySitting = false
+                drowsySitFactor = 0.0
+                if currentClip == .sleep || currentClip == .lieDown || activeOneShot == .wakeUp {
+                    activeOneShot = nil
+                    switchClip(to: .idle, blendDuration: 0.08)
+                }
+            }
+        }
+    }
+
+    /// Exits active typing avoidance so the cat smoothly resumes normal cursor following or corner resting.
+    public func clearTypingAvoidance() {
+        let wasAvoiding = isAvoidingTypingInput
+        isAvoidingTypingInput = false
+        typingAvoidanceZone = nil
+        typingAvoidanceAnchor = nil
+        typingAvoidanceIdleClock = 0.0
+        guard wasAvoiding else { return }
+
+        perchState = .none
+        idleDuration = 0.0
+        cornerPhaseElapsed = 0.0
+        isDrowsySitting = false
+        drowsySitFactor = 0.0
+        if currentClip == .sleep || currentClip == .lieDown || activeOneShot == .wakeUp {
+            activeOneShot = nil
+            switchClip(to: .idle, blendDuration: 0.08)
+        }
     }
 
     /// Feeds macOS trackpad (precise pixel) or stepped mouse-wheel deltas into smooth 3-stage 3D rolling.
@@ -399,6 +518,7 @@ public final class CatStateMachine: @unchecked Sendable {
         let mag = abs(primary)
         guard mag > (isPrecise ? 0.45 : 0.08) else { return }
 
+        clearTypingAvoidance()
         idleDuration = 0
         isDrowsySitting = false
         isFascinatedTracking = false
@@ -570,6 +690,18 @@ public final class CatStateMachine: @unchecked Sendable {
             pendingCornerRecallPounce = false
         }
 
+        // Exit typing avoidance immediately if toggle was disabled or user moved the mouse intentionally (>= 18pt).
+        if isAvoidingTypingInput {
+            typingAvoidanceIdleClock += dt
+            let typingPointerDrift = hypot(
+                Double(pointerPosition.x - typingAvoidancePointerAnchor.x),
+                Double(pointerPosition.y - typingAvoidancePointerAnchor.y)
+            )
+            if !config.avoidTypingInput || typingPointerDrift >= 18.0 {
+                clearTypingAvoidance()
+            }
+        }
+
         // 1. Measure RAW pointer displacement & velocity
         let rawDx = Double(pointerPosition.x - previousPointerPosition.x)
         let rawDy = Double(pointerPosition.y - previousPointerPosition.y)
@@ -580,21 +712,24 @@ public final class CatStateMachine: @unchecked Sendable {
         // Asymmetric deadzones: sleeping ignores tiny <=8.5pt desk bumps; sitting ignores <=3pt micro-noise!
         let isRestingAsleep = (currentClip == .sleep || currentClip == .lieDown) && activeOneShot == nil && !isDragging && rollStage == .inactive
         let sleepDrift = hypot(Double(pointerPosition.x - sleepAnchorPointer.x), Double(pointerPosition.y - sleepAnchorPointer.y))
-        let suppressedBySleepDeadzone = !isCornerRestMode && isRestingAsleep && sleepDrift < 8.5
+        let suppressedBySleepDeadzone = !isCornerRestMode && !isAvoidingTypingInput && isRestingAsleep && sleepDrift < 8.5
 
         let isRestingSitting = (currentClip == .sit) && activeOneShot == nil && !isDragging && rollStage == .inactive
         let sitDrift = hypot(Double(pointerPosition.x - sitAnchorPointer.x), Double(pointerPosition.y - sitAnchorPointer.y))
-        let suppressedBySitDeadzone = !isCornerRestMode && isRestingSitting && sitDrift < 3.0
+        let suppressedBySitDeadzone = !isCornerRestMode && !isAvoidingTypingInput && isRestingSitting && sitDrift < 3.0
 
-        let effectivePointerSpeed = (isCornerRestMode || suppressedBySleepDeadzone || suppressedBySitDeadzone) ? 0.0 : rawPointerSpeed
-        let effectiveStepDist = (isCornerRestMode || suppressedBySleepDeadzone || suppressedBySitDeadzone) ? 0.0 : rawStepDist
+        let effectivePointerSpeed = (isCornerRestMode || isAvoidingTypingInput || suppressedBySleepDeadzone || suppressedBySitDeadzone) ? 0.0 : rawPointerSpeed
+        let effectiveStepDist = (isCornerRestMode || isAvoidingTypingInput || suppressedBySleepDeadzone || suppressedBySitDeadzone) ? 0.0 : rawStepDist
 
         let velRate = effectivePointerSpeed > smoothedPointerSpeed ? 22.0 : 8.5
         smoothedPointerSpeed += (effectivePointerSpeed - smoothedPointerSpeed) * (1.0 - exp(-velRate * dt))
         if smoothedPointerSpeed < 2.0 { smoothedPointerSpeed = 0 }
 
         // 2. Oscillation / teasing / shake detection on raw pointer history
-        if isCornerRestMode {
+        if isAvoidingTypingInput {
+            motionSamples.removeAll(keepingCapacity: true)
+            isFascinatedTracking = false
+        } else if isCornerRestMode {
             if !isDragging && rollStage == .inactive {
                 recordMotionSample(position: pointerPosition, speed: rawPointerSpeed)
                 analyzeCornerMotion(dt: dt, rawPointerSpeed: rawPointerSpeed)
@@ -614,7 +749,7 @@ public final class CatStateMachine: @unchecked Sendable {
         }
 
         // 3. Handle Sleep wake-up (gentle nudge-and-stop 8.5..26pt -> full open-eyes + deep stretch; >26pt -> immediate chase!)
-        if !isCornerRestMode {
+        if !isCornerRestMode && !isAvoidingTypingInput {
             if isRestingAsleep && !suppressedBySleepDeadzone && sleepDrift >= 8.5 {
                 idleDuration = 0
                 isDrowsySitting = false
@@ -670,7 +805,7 @@ public final class CatStateMachine: @unchecked Sendable {
         let isRollingNow = (rollStage != .inactive)
 
         // 6. Determine movement intent & perch state
-        let isPointerActivelyMoving = !isCornerRestMode && (effectivePointerSpeed > 22.0 || smoothedPointerSpeed > 24.0 || effectiveStepDist > 1.5)
+        let isPointerActivelyMoving = !isCornerRestMode && !isAvoidingTypingInput && (effectivePointerSpeed > 22.0 || smoothedPointerSpeed > 24.0 || effectiveStepDist > 1.5)
         if isPointerActivelyMoving && activeOneShot != .wakeUp && !isFascinatedTracking {
             perchState = .none
             idleDuration = 0
@@ -681,6 +816,20 @@ public final class CatStateMachine: @unchecked Sendable {
         if abs(pixelsPerUnit - lastFootScalePPU) > 0.1 {
             resetFootTrackers()
             lastFootScalePPU = pixelsPerUnit
+            if isAvoidingTypingInput, let zone = typingAvoidanceZone {
+                let desiredNormal = isCornerRestMode ? cornerAnchor : canonicalPerchCenter(for: pointerPosition)
+                if let updatedAnchor = TypingAvoidanceGeometry.computeSafeAvoidanceAnchor(
+                    desiredCenter: desiredNormal,
+                    currentPosition: position,
+                    currentAvoidanceAnchor: typingAvoidanceAnchor,
+                    exclusionRect: zone.exclusionRect,
+                    screenVisibleFrame: zone.screenVisibleFrame,
+                    pixelsPerUnit: pixelsPerUnit
+                ) {
+                    typingAvoidanceAnchor = updatedAnchor
+                    typingAvoidanceWatchingYaw = TypingAvoidanceGeometry.watchingYaw(from: updatedAnchor, toward: zone.focusPoint)
+                }
+            }
         }
 
         // 7. Compute desired yaw & body position across modes:
@@ -696,7 +845,98 @@ public final class CatStateMachine: @unchecked Sendable {
         let activeClickPin = isDragging || activeOneShot == .leftPaw || activeOneShot == .rightPaw || activeOneShot == .bothPaws
         var useCriticallyDampedYaw = false
 
-        if isCornerRestMode {
+        if isAvoidingTypingInput, let avoidAnchor = typingAvoidanceAnchor {
+            targetPosition = avoidAnchor
+            fascinatedHeadYaw *= exp(-14.0 * dt)
+            fascinatedHeadRoll *= exp(-14.0 * dt)
+
+            let avoidDx = Double(avoidAnchor.x - position.x)
+            let avoidDy = Double(avoidAnchor.y - position.y)
+            let avoidDist = hypot(avoidDx, avoidDy)
+            let desiredWatchYaw = typingAvoidanceWatchingYaw
+
+            if perchState == .walkingToPerch && !isRollingNow && activeOneShot == nil {
+                currentChaseSpeed = 0
+                useCriticallyDampedYaw = true
+
+                let orbitAngularSpeed = 95.0 / CatRigSpec.pawReachRigUnits
+                let rem = Self.shortestAngleDelta(from: orbitDesiredYaw, to: desiredWatchYaw)
+                let maxStep = orbitAngularSpeed * dt
+                if abs(rem) <= maxStep {
+                    orbitDesiredYaw = desiredWatchYaw
+                } else {
+                    orbitDesiredYaw = Self.wrapAngle(orbitDesiredYaw + (rem >= 0 ? maxStep : -maxStep))
+                }
+                targetYaw = orbitDesiredYaw
+                advanceYawCriticallyDamped(toward: targetYaw, dt: dt)
+
+                if avoidDist > 0.2 {
+                    let alpha = 1.0 - exp(-14.0 * dt)
+                    position = CGPoint(
+                        x: position.x + CGFloat(avoidDx * alpha),
+                        y: position.y + CGFloat(avoidDy * alpha)
+                    )
+                } else {
+                    position = avoidAnchor
+                }
+
+                let yawErr = abs(Self.shortestAngleDelta(from: yaw, to: desiredWatchYaw))
+                if yawErr < 0.035 && avoidDist < 2.2 {
+                    perchState = .settled
+                    position = avoidAnchor
+                    targetYaw = desiredWatchYaw
+                    orbitDesiredYaw = desiredWatchYaw
+                    idleDuration = max(idleDuration, 0.50)
+                }
+            } else if perchState == .settled && avoidDist <= 85.0 {
+                currentChaseSpeed = 0
+                if !isRollingNow && activeOneShot != .meow {
+                    targetYaw = desiredWatchYaw
+                }
+                if avoidDist < 0.35 {
+                    position = avoidAnchor
+                } else {
+                    let alpha = 1.0 - exp(-12.0 * dt)
+                    position = CGPoint(
+                        x: position.x + CGFloat(avoidDx * alpha),
+                        y: position.y + CGFloat(avoidDy * alpha)
+                    )
+                }
+            } else if avoidDist < 0.35 {
+                position = avoidAnchor
+                currentChaseSpeed = 0
+                if perchState == .settled && !isRollingNow && activeOneShot != .meow {
+                    targetYaw = desiredWatchYaw
+                }
+            } else if activeOneShot == nil && !isRollingNow {
+                if avoidDist > 4.5 {
+                    perchState = .none
+                    idleDuration = 0
+                    isDrowsySitting = false
+                    if currentClip == .sleep || currentClip == .lieDown {
+                        activeOneShot = nil
+                    }
+                    targetYaw = atan2(avoidDx, -avoidDy)
+                }
+                let maxSpeed: Double
+                if isRunningMode {
+                    maxSpeed = max(680.0, min(980.0, 520.0 + avoidDist * 2.2)) * scaleFactor
+                } else {
+                    maxSpeed = max(250.0, min(420.0, 170.0 + avoidDist * 4.5)) * scaleFactor
+                }
+                let arrivalGain = isRunningMode ? 11.5 : 10.5
+                let desiredSpeed = min(maxSpeed, avoidDist * arrivalGain)
+                let accelRate = desiredSpeed > currentChaseSpeed ? 18.0 : 22.0
+                currentChaseSpeed += (desiredSpeed - currentChaseSpeed) * (1.0 - exp(-accelRate * dt))
+                let step = min(avoidDist, currentChaseSpeed * dt)
+                position = CGPoint(
+                    x: position.x + CGFloat((avoidDx / avoidDist) * step),
+                    y: position.y + CGFloat((avoidDy / avoidDist) * step)
+                )
+            } else {
+                currentChaseSpeed = 0
+            }
+        } else if isCornerRestMode {
             targetPosition = cornerAnchor
 
             let cornerDx = Double(cornerAnchor.x - position.x)
@@ -1034,7 +1274,9 @@ public final class CatStateMachine: @unchecked Sendable {
         // 8. Recompute body distance & locomotion / perch / idle state arbitration
         let bodyDistAfterStep = hypot(Double(targetPosition.x - position.x), Double(targetPosition.y - position.y))
         let isChasing: Bool
-        if isCornerRestMode {
+        if isAvoidingTypingInput {
+            isChasing = perchState != .settled && perchState != .walkingToPerch && activeOneShot == nil && !isRollingNow && bodyDistAfterStep > 4.2
+        } else if isCornerRestMode {
             isChasing = !isFascinatedTracking && perchState != .settled && perchState != .walkingToPerch && activeOneShot == nil && !isRollingNow && bodyDistAfterStep > 4.2
         } else {
             isChasing = !suppressedBySleepDeadzone && !suppressedBySitDeadzone && !isFascinatedTracking && perchState != .walkingToPerch && (
@@ -1050,7 +1292,7 @@ public final class CatStateMachine: @unchecked Sendable {
         if isChasing && !isDragging && !isRollingNow && perchState != .walkingToPerch {
             if isPouncing {
                 isRunningMode = true
-            } else if !isRunningMode && (smoothedPointerSpeed >= 340.0 || bodyDistAfterStep >= 48.0) {
+            } else if !isRunningMode && (smoothedPointerSpeed >= 340.0 || (!isAvoidingTypingInput && bodyDistAfterStep >= 48.0) || (isAvoidingTypingInput && bodyDistAfterStep >= 135.0)) {
                 isRunningMode = true
                 runMomentumHold = 0.22
             } else if isRunningMode && smoothedPointerSpeed < 185.0 && bodyDistAfterStep < 18.0 && runMomentumHold <= 0 {
@@ -1067,14 +1309,25 @@ public final class CatStateMachine: @unchecked Sendable {
         if !isChasing && !isDragging && !isRollingNow && !isFascinatedTracking && pendingClick == nil && activeOneShot == nil && !isRestingAsleep {
             switch perchState {
             case .none:
-                let perchPos = isCornerRestMode ? cornerAnchor : canonicalPerchCenter(for: pointerPosition)
+                let perchPos: CGPoint
+                let desiredRestYaw: Double
+                if isAvoidingTypingInput, let avoidAnchor = typingAvoidanceAnchor {
+                    perchPos = avoidAnchor
+                    desiredRestYaw = typingAvoidanceWatchingYaw
+                } else if isCornerRestMode {
+                    perchPos = cornerAnchor
+                    desiredRestYaw = Self.canonicalRestYaw
+                } else {
+                    perchPos = canonicalPerchCenter(for: pointerPosition)
+                    desiredRestYaw = Self.canonicalRestYaw
+                }
                 let distToPerch = hypot(Double(perchPos.x - position.x), Double(perchPos.y - position.y))
-                let yawErr = abs(Self.shortestAngleDelta(from: yaw, to: Self.canonicalRestYaw))
+                let yawErr = abs(Self.shortestAngleDelta(from: yaw, to: desiredRestYaw))
                 if distToPerch < 4.5 && yawErr < 0.16 {
-                    // Already facing the canonical resting yaw: settle directly without unnecessary walk-around
+                    // Already facing the desired resting yaw: settle directly without unnecessary walk-around
                     perchState = .settled
-                    targetYaw = Self.canonicalRestYaw
-                    orbitDesiredYaw = Self.canonicalRestYaw
+                    targetYaw = desiredRestYaw
+                    orbitDesiredYaw = desiredRestYaw
                     if isCornerRestMode {
                         cornerPhaseElapsed = 0.0
                     }
@@ -1083,7 +1336,7 @@ public final class CatStateMachine: @unchecked Sendable {
                 }
             case .dwell(let elapsed):
                 let next = elapsed + dt
-                let dwellDuration = isCornerRestMode ? 0.20 : 0.42
+                let dwellDuration = isAvoidingTypingInput ? 0.14 : (isCornerRestMode ? 0.20 : 0.42)
                 if next >= dwellDuration {
                     perchState = .walkingToPerch
                     orbitDesiredYaw = yaw
@@ -1095,13 +1348,13 @@ public final class CatStateMachine: @unchecked Sendable {
                 break
             case .settled:
                 idleDuration += dt
-                if isCornerRestMode {
+                if isCornerRestMode && !isAvoidingTypingInput {
                     cornerPhaseElapsed += dt
                 }
             }
         } else if isRestingAsleep && perchState == .settled {
             idleDuration += dt
-            if isCornerRestMode {
+            if isCornerRestMode && !isAvoidingTypingInput {
                 cornerPhaseElapsed += dt
             }
         }
@@ -1268,7 +1521,8 @@ public final class CatStateMachine: @unchecked Sendable {
                 : min(max(progress, 0.0), 1.0),
             pose: finalPose,
             soundCues: emitted,
-            didActivateFollowFromCorner: activatedFollowFromCorner
+            didActivateFollowFromCorner: activatedFollowFromCorner,
+            isAvoidingTypingInput: isAvoidingTypingInput
         )
     }
 
@@ -1430,6 +1684,11 @@ public final class CatStateMachine: @unchecked Sendable {
             return
         }
 
+        if isAvoidingTypingInput && perchState == .settled {
+            selectTypingAvoidanceClip()
+            return
+        }
+
         if isCornerRestMode && perchState == .settled {
             selectCornerRestClip()
             return
@@ -1459,6 +1718,51 @@ public final class CatStateMachine: @unchecked Sendable {
                 }
                 return
             }
+        }
+
+        isDrowsySitting = false
+        drowsySitFactor = 0.0
+        if currentClip != .idle {
+            switchClip(to: .idle)
+        }
+    }
+
+    /// Attentive seated watching while the user types, transitioning into a calm nap beside
+    /// the input box only after a longer typing pause.
+    private func selectTypingAvoidanceClip() {
+        if config.idleSleepEnabled {
+            if currentClip == .sleep {
+                isDrowsySitting = false
+                drowsySitFactor = 0.0
+                return
+            }
+            if typingAvoidanceIdleClock >= 8.0 && idleDuration >= 8.0 {
+                let wasSitting = (currentClip == .sit)
+                let priorDrowsyFactor = wasSitting ? drowsySitFactor : 0.0
+                isDrowsySitting = false
+                drowsySitFactor = 0.0
+                sleepAnchorPointer = pointerPosition
+                enterLieDown(fromSitting: wasSitting, drowsyFactor: priorDrowsyFactor)
+                return
+            }
+            if idleDuration >= 1.2 {
+                let drowsyProgress = smoothstep(6.2, 7.6, typingAvoidanceIdleClock)
+                isDrowsySitting = typingAvoidanceIdleClock >= 6.4
+                drowsySitFactor = drowsyProgress
+                if currentClip != .sit {
+                    sitAnchorPointer = pointerPosition
+                    switchClip(to: .sit, blendDuration: 0.34)
+                }
+                return
+            }
+        } else if idleDuration >= 1.2 {
+            isDrowsySitting = false
+            drowsySitFactor = 0.0
+            if currentClip != .sit {
+                sitAnchorPointer = pointerPosition
+                switchClip(to: .sit, blendDuration: 0.34)
+            }
+            return
         }
 
         isDrowsySitting = false
@@ -1543,6 +1847,10 @@ public final class CatStateMachine: @unchecked Sendable {
 
     private func handleFollowModeTransition(from oldMode: CursorFollowMode, to newMode: CursorFollowMode) {
         let preservingRecallPounce = (oldMode == .cornerRest && newMode != .cornerRest && pendingCornerRecallPounce)
+        isAvoidingTypingInput = false
+        typingAvoidanceZone = nil
+        typingAvoidanceAnchor = nil
+        typingAvoidanceIdleClock = 0.0
         pendingCornerRecallActivation = false
         pendingCornerRecallPounce = false
         cornerRecallTrackTime = 0.0
@@ -2016,6 +2324,12 @@ public final class CatStateMachine: @unchecked Sendable {
         return (Double(targetPt.x) / rigS, -Double(targetPt.y) / (rigS * sinE))
     }
 
+    private func rawScreenPointToGroundRig(_ point: CGPoint) -> (x: Double, z: Double) {
+        let rigS = CatProjection.rigScale(for: pixelsPerUnit)
+        let sinE = CatRigSpec.sinElev
+        return (Double(point.x) / rigS, -Double(point.y) / (rigS * sinE))
+    }
+
     private func resetFootTrackers() {
         feet = [nil, nil, nil, nil]
     }
@@ -2057,7 +2371,8 @@ public final class CatStateMachine: @unchecked Sendable {
         yawVel: Double
     ) {
         let isIdleLike = (currentClip == .idle || (currentClip == .walk && perchState == .walkingToPerch)) && activeOneShot == nil && !isDragging && rollStage == .inactive
-        let targetW: Double = isIdleLike ? 1.0 : ((currentClip == .sit || currentClip == .loading) ? 0.25 : 0.0)
+        let sitGazeWeight: Double = isAvoidingTypingInput ? 0.55 : 0.25
+        let targetW: Double = isIdleLike ? 1.0 : ((currentClip == .sit || currentClip == .loading) ? sitGazeWeight : 0.0)
         gazeWeight += (targetW - gazeWeight) * (1.0 - exp(-dt / 0.09))
 
         // Tail angular inertia spring (4 substeps matching `controller.js`)
@@ -2071,16 +2386,22 @@ public final class CatStateMachine: @unchecked Sendable {
         pose.tail.side -= tailLag * 0.6
         pose.tail.curlSide -= tailLag * 1.5
 
-        // Gentle cursor gaze when not overridden by fascinated tracking
+        // Gentle cursor / typing-focus gaze when not overridden by fascinated tracking
         if !isFascinatedTracking && gazeWeight > 0.01 {
-            let ptrG = pointerToGroundRig(pointerPosition)
+            let ptrG: (x: Double, z: Double)
+            if isAvoidingTypingInput, let focusPt = typingAvoidanceZone?.focusPoint {
+                ptrG = rawScreenPointToGroundRig(focusPt)
+            } else {
+                ptrG = pointerToGroundRig(pointerPosition)
+            }
             let dx = ptrG.x - groundPos.x
             let dz = ptrG.z - groundPos.z
             let dist = hypot(dx, dz)
             var wantYaw = 0.0
             var wantEx = 0.0
             var wantEy = 0.0
-            if isIdleLike && dist > 0.5 * CatRigSpec.pawReachRigUnits {
+            let canTrackGaze = isIdleLike || (isAvoidingTypingInput && currentClip == .sit)
+            if canTrackGaze && dist > 0.5 * CatRigSpec.pawReachRigUnits {
                 let rel = Self.shortestAngleDelta(from: yaw, to: atan2(dx, dz))
                 wantYaw = min(0.85, max(-0.85, rel)) * (abs(rel) > 2.6 ? 0.3 : 1.0)
                 wantEx = min(1.0, max(-1.0, rel * 1.4))
