@@ -31,7 +31,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CatCursorTests",
-            dependencies: ["CatCursorCore"],
+            dependencies: ["CatCursorCore", "CatCursor"],
             path: "Tests/CatCursorTests"
         )
     ]

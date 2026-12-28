@@ -119,6 +119,8 @@ public struct MenuBarPopoverView: View {
         ]
     }
 
+    private static let panelWidth: CGFloat = 342
+
     public var body: some View {
         VStack(spacing: 12) {
             headerSection
@@ -129,9 +131,36 @@ public struct MenuBarPopoverView: View {
             footerSection
         }
         .padding(14)
-        .frame(width: 342)
+        .frame(width: Self.panelWidth)
         .background(CatTheme.ground)
         .foregroundStyle(CatTheme.ink)
+    }
+
+    func configurePopover(_ popover: NSPopover, visibleHeight: CGFloat) {
+        // Reserve room for the popover arrow, shadow and gap above the Dock.
+        let maxHeight = max(1, visibleHeight - 40)
+        let host = NSHostingController(rootView: menuContent(maxHeight: maxHeight))
+
+        // AppKit anchors the popover using its initial contentSize. Letting the host
+        // grow it after presentation pushes the header above the menu bar.
+        var size = host.view.fittingSize
+        // Native controls can grow a few points when attached to the window.
+        size.height = min(maxHeight, ceil(size.height) + 6)
+        host.sizingOptions = []
+        host.view.setFrameSize(size)
+        popover.contentViewController = host
+        popover.contentSize = size
+    }
+
+    private func menuContent(maxHeight: CGFloat) -> some View {
+        ViewThatFits(in: .vertical) {
+            self.fixedSize(horizontal: false, vertical: true)
+            ScrollView { self.fixedSize(horizontal: false, vertical: true) }
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(width: Self.panelWidth)
+        .frame(maxHeight: maxHeight)
+        .background(CatTheme.ground)
     }
 
     // MARK: - Header
@@ -406,19 +435,19 @@ public struct MenuBarPopoverView: View {
                         .frame(width: 34, alignment: .trailing)
                 }
 
-                VStack(spacing: 6) {
-                    HStack(spacing: 6) {
-                        soundChip(title: CatSoundCategory.click.localizedName(in: settings.language), icon: "cursorarrow.click.2", isOn: $settings.clickSoundEnabled)
-                        soundChip(title: CatSoundCategory.scroll.localizedName(in: settings.language), icon: "computermouse", isOn: $settings.scrollSoundEnabled)
-                        soundChip(title: CatSoundCategory.meow.localizedName(in: settings.language), icon: "waveform", isOn: $settings.meowSoundEnabled)
-                    }
-                    HStack(spacing: 6) {
-                        soundChip(title: CatSoundCategory.shake.localizedName(in: settings.language), icon: "hand.wave", isOn: $settings.shakeSoundEnabled)
-                        soundChip(title: CatSoundCategory.sleep.localizedName(in: settings.language), icon: "moon.zzz", isOn: $settings.sleepSoundEnabled)
+                if settings.soundEnabled {
+                    VStack(spacing: 6) {
+                        HStack(spacing: 6) {
+                            soundChip(title: CatSoundCategory.click.localizedName(in: settings.language), icon: "cursorarrow.click.2", isOn: $settings.clickSoundEnabled)
+                            soundChip(title: CatSoundCategory.scroll.localizedName(in: settings.language), icon: "computermouse", isOn: $settings.scrollSoundEnabled)
+                            soundChip(title: CatSoundCategory.meow.localizedName(in: settings.language), icon: "waveform", isOn: $settings.meowSoundEnabled)
+                        }
+                        HStack(spacing: 6) {
+                            soundChip(title: CatSoundCategory.shake.localizedName(in: settings.language), icon: "hand.wave", isOn: $settings.shakeSoundEnabled)
+                            soundChip(title: CatSoundCategory.sleep.localizedName(in: settings.language), icon: "moon.zzz", isOn: $settings.sleepSoundEnabled)
+                        }
                     }
                 }
-                .disabled(!settings.soundEnabled)
-                .opacity(settings.soundEnabled ? 1.0 : 0.45)
             }
 
             Divider().overlay(CatTheme.line)

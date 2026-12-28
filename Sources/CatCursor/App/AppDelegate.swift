@@ -158,7 +158,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
-            popover.contentViewController = NSHostingController(rootView: settingsView())
+            let screen = button.window?.screen ?? NSScreen.main
+            settingsView().configurePopover(popover, visibleHeight: screen?.visibleFrame.height ?? 800)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }
