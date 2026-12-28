@@ -29,6 +29,9 @@ public struct CatFrameSnapshot: Sendable {
     public let progress: Double
     public let pose: CatPose
     public let soundCues: [CatSoundCue]
+    /// One-frame pulse emitted when fast wide-range shaking in `.cornerRest` completes
+    /// head-tracking and requests activating cursor-following mode.
+    public let didActivateFollowFromCorner: Bool
 
     public init(
         position: CGPoint,
@@ -36,7 +39,8 @@ public struct CatFrameSnapshot: Sendable {
         clip: CatClip,
         progress: Double,
         pose: CatPose,
-        soundCues: [CatSoundCue]
+        soundCues: [CatSoundCue],
+        didActivateFollowFromCorner: Bool = false
     ) {
         self.position = position
         self.yaw = yaw
@@ -44,6 +48,7 @@ public struct CatFrameSnapshot: Sendable {
         self.progress = progress
         self.pose = pose
         self.soundCues = soundCues
+        self.didActivateFollowFromCorner = didActivateFollowFromCorner
     }
 }
 
@@ -54,6 +59,17 @@ public final class CatStateMachine: @unchecked Sendable {
         let time: Double
         let position: CGPoint
         let speed: Double
+    }
+
+    private struct MotionWindowStats {
+        let reversals: Int
+        let totalPath: Double
+        let avgSpeed: Double
+        let oscSpan: Double
+        let minX: Double
+        let maxX: Double
+        let minY: Double
+        let maxY: Double
     }
 
     private struct PendingClick {
@@ -123,6 +139,8 @@ public final class CatStateMachine: @unchecked Sendable {
     public private(set) var pointerPosition: CGPoint
     /// Computed target body center after applying paw-hotspot alignment & follow-mode offset.
     public private(set) var targetPosition: CGPoint
+    /// Desired resting body-center anchor when `followMode == .cornerRest`.
+    public private(set) var cornerAnchor: CGPoint
 
     public private(set) var yaw: Double = CatStateMachine.canonicalRestYaw
     public private(set) var targetYaw: Double = CatStateMachine.canonicalRestYaw
@@ -154,6 +172,18 @@ public final class CatStateMachine: @unchecked Sendable {
     private var pixelsPerUnit: Double = 34.0
     private var clock: Double = 0.0
     private var previousPointerPosition: CGPoint
+
+    private var isCornerRestMode: Bool { followMode == .cornerRest }
+    private var cornerPhaseElapsed: Double = 0.0
+    private var cornerCycleIndex: Int = 0
+    private var isAutonomousCornerWake: Bool = false
+    private var cornerRecallTrackTime: Double = 0.0
+    private var cornerWaveCenterX: Double = 0.0
+    private var cornerWaveCenterY: Double = 0.0
+    private var cornerWaveHalfSpan: Double = 120.0
+    private var cornerWaveUsesVerticalAxis: Bool = false
+    private var pendingCornerRecallActivation: Bool = false
+    private var pendingCornerRecallPounce: Bool = false
 
     private var previousPose: CatPose = .neutralStanding()
     private var lastEvaluatedPose: CatPose = .neutralStanding()
@@ -220,7 +250,8 @@ public final class CatStateMachine: @unchecked Sendable {
         initialPosition: CGPoint = .zero,
         config: CatBehaviorConfig = CatBehaviorConfig(),
         followMode: CursorFollowMode = .onPointer,
-        pixelsPerUnit: Double = 34.0
+        pixelsPerUnit: Double = 34.0,
+        cornerAnchor: CGPoint? = nil
     ) {
         self.pointerPosition = initialPosition
         self.previousPointerPosition = initialPosition
@@ -229,39 +260,67 @@ public final class CatStateMachine: @unchecked Sendable {
         self.followMode = followMode
         self.pixelsPerUnit = pixelsPerUnit
         self.config = config
-        let aligned = Self.computeAlignedBodyCenter(
-            pointer: initialPosition,
-            clip: .idle,
-            yaw: Self.canonicalRestYaw,
-            followMode: followMode,
-            pixelsPerUnit: pixelsPerUnit
-        )
-        self.position = aligned
-        self.targetPosition = aligned
+        let resolvedCorner = cornerAnchor ?? initialPosition
+        self.cornerAnchor = resolvedCorner
+        if followMode == .cornerRest {
+            self.position = resolvedCorner
+            self.targetPosition = resolvedCorner
+            self.perchState = .settled
+        } else {
+            let aligned = Self.computeAlignedBodyCenter(
+                pointer: initialPosition,
+                clip: .idle,
+                yaw: Self.canonicalRestYaw,
+                followMode: followMode,
+                pixelsPerUnit: pixelsPerUnit
+            )
+            self.position = aligned
+            self.targetPosition = aligned
+        }
         self.lastFootScalePPU = pixelsPerUnit
-        self.prevGroundPos = screenPosToGroundRig(aligned)
+        self.prevGroundPos = screenPosToGroundRig(self.position)
     }
 
     // MARK: - External Event Inputs
 
-    /// Updates the raw macOS pointer position along with current cursor mode and render scale.
+    /// Updates the raw macOS pointer position along with current cursor mode, render scale,
+    /// and optional bottom-right corner anchor used in `.cornerRest` mode.
     public func updatePointer(
         _ pointer: CGPoint,
         followMode: CursorFollowMode = .onPointer,
-        pixelsPerUnit: Double = 34.0
+        pixelsPerUnit: Double = 34.0,
+        cornerAnchor: CGPoint? = nil
     ) {
+        let previousMode = self.followMode
         self.pointerPosition = pointer
         self.followMode = followMode
         self.pixelsPerUnit = pixelsPerUnit
+        if let cornerAnchor {
+            self.cornerAnchor = cornerAnchor
+        }
+        if previousMode != followMode {
+            handleFollowModeTransition(from: previousMode, to: followMode)
+        }
     }
 
     /// Convenience alias keeping compatibility with simpler callers/tests.
     public func updatePointerTarget(_ newTarget: CGPoint) {
-        updatePointer(newTarget, followMode: followMode, pixelsPerUnit: pixelsPerUnit)
+        updatePointer(
+            newTarget,
+            followMode: followMode,
+            pixelsPerUnit: pixelsPerUnit,
+            cornerAnchor: cornerAnchor
+        )
     }
 
     public func handleLeftClick(at point: CGPoint? = nil) {
         if let point { pointerPosition = point }
+        if isCornerRestMode {
+            if isPointerNearCornerCat(pointerPosition) {
+                triggerCornerInPlaceTap(clip: .leftPaw, intensity: 0.72)
+            }
+            return
+        }
         isLeftMouseDown = true
         leftDownPointer = pointerPosition
         isDragging = false
@@ -270,6 +329,9 @@ public final class CatStateMachine: @unchecked Sendable {
 
     public func handleLeftDrag(to point: CGPoint) {
         pointerPosition = point
+        if isCornerRestMode {
+            return
+        }
         idleDuration = 0
         isDrowsySitting = false
         isFascinatedTracking = false
@@ -304,10 +366,22 @@ public final class CatStateMachine: @unchecked Sendable {
     }
 
     public func handleRightClick() {
+        if isCornerRestMode {
+            if isPointerNearCornerCat(pointerPosition) {
+                triggerCornerInPlaceTap(clip: .rightPaw, intensity: 0.88)
+            }
+            return
+        }
         triggerClickAction(clip: .rightPaw, intensity: 0.88)
     }
 
     public func handleMiddleClick() {
+        if isCornerRestMode {
+            if isPointerNearCornerCat(pointerPosition) {
+                triggerCornerInPlaceTap(clip: .bothPaws, intensity: 1.0)
+            }
+            return
+        }
         triggerClickAction(clip: .bothPaws, intensity: 1.0)
     }
 
@@ -318,6 +392,7 @@ public final class CatStateMachine: @unchecked Sendable {
         isPrecise: Bool = false,
         isMomentum: Bool = false
     ) {
+        guard !isCornerRestMode else { return }
         guard config.reactToScroll else { return }
         guard !isDragging else { return }
         let primary = abs(deltaY) >= abs(deltaX) ? deltaY : deltaX
@@ -380,6 +455,8 @@ public final class CatStateMachine: @unchecked Sendable {
     public func handleVolumeChange(volume: Float, muted: Bool) {
         guard config.reactToVolume else { return }
         idleDuration = 0
+        cornerPhaseElapsed = 0
+        isAutonomousCornerWake = false
         isDrowsySitting = false
         isFascinatedTracking = false
         isPouncing = false
@@ -406,6 +483,11 @@ public final class CatStateMachine: @unchecked Sendable {
         let wasSitting = (currentClip == .sit)
         let priorDrowsyFactor = wasSitting ? drowsySitFactor : 0.0
         idleDuration = 0
+        cornerPhaseElapsed = 0
+        isAutonomousCornerWake = false
+        cornerRecallTrackTime = 0
+        pendingCornerRecallActivation = false
+        pendingCornerRecallPounce = false
         isDrowsySitting = false
         drowsySitFactor = 0.0
         isDragging = false
@@ -451,16 +533,22 @@ public final class CatStateMachine: @unchecked Sendable {
         case .sleep:
             activeOneShot = nil
             perchState = .settled
-            idleDuration = 5.0
+            idleDuration = isCornerRestMode ? 0.0 : 5.0
+            cornerPhaseElapsed = 0.0
             sleepAnchorPointer = pointerPosition
             switchClip(to: .sleep)
         case .loading:
             activeOneShot = nil
             switchClip(to: .loading)
         case .drag:
-            isDragging = true
-            activeOneShot = nil
-            switchClip(to: .drag)
+            if isCornerRestMode {
+                activeOneShot = nil
+                switchClip(to: .idle)
+            } else {
+                isDragging = true
+                activeOneShot = nil
+                switchClip(to: .drag)
+            }
         default:
             activeOneShot = clip.loops ? nil : clip
             switchClip(to: clip)
@@ -477,6 +565,10 @@ public final class CatStateMachine: @unchecked Sendable {
         scrollSoundCooldown = max(0, scrollSoundCooldown - dt)
         runMomentumHold = max(0, runMomentumHold - dt)
         standUpAnticTimer = max(0, standUpAnticTimer - dt)
+        if isCornerRestMode {
+            // If host did not switch followMode after a previous recall pulse, clear stale pounce state cleanly.
+            pendingCornerRecallPounce = false
+        }
 
         // 1. Measure RAW pointer displacement & velocity
         let rawDx = Double(pointerPosition.x - previousPointerPosition.x)
@@ -488,21 +580,30 @@ public final class CatStateMachine: @unchecked Sendable {
         // Asymmetric deadzones: sleeping ignores tiny <=8.5pt desk bumps; sitting ignores <=3pt micro-noise!
         let isRestingAsleep = (currentClip == .sleep || currentClip == .lieDown) && activeOneShot == nil && !isDragging && rollStage == .inactive
         let sleepDrift = hypot(Double(pointerPosition.x - sleepAnchorPointer.x), Double(pointerPosition.y - sleepAnchorPointer.y))
-        let suppressedBySleepDeadzone = isRestingAsleep && sleepDrift < 8.5
+        let suppressedBySleepDeadzone = !isCornerRestMode && isRestingAsleep && sleepDrift < 8.5
 
         let isRestingSitting = (currentClip == .sit) && activeOneShot == nil && !isDragging && rollStage == .inactive
         let sitDrift = hypot(Double(pointerPosition.x - sitAnchorPointer.x), Double(pointerPosition.y - sitAnchorPointer.y))
-        let suppressedBySitDeadzone = isRestingSitting && sitDrift < 3.0
+        let suppressedBySitDeadzone = !isCornerRestMode && isRestingSitting && sitDrift < 3.0
 
-        let effectivePointerSpeed = (suppressedBySleepDeadzone || suppressedBySitDeadzone) ? 0.0 : rawPointerSpeed
-        let effectiveStepDist = (suppressedBySleepDeadzone || suppressedBySitDeadzone) ? 0.0 : rawStepDist
+        let effectivePointerSpeed = (isCornerRestMode || suppressedBySleepDeadzone || suppressedBySitDeadzone) ? 0.0 : rawPointerSpeed
+        let effectiveStepDist = (isCornerRestMode || suppressedBySleepDeadzone || suppressedBySitDeadzone) ? 0.0 : rawStepDist
 
         let velRate = effectivePointerSpeed > smoothedPointerSpeed ? 22.0 : 8.5
         smoothedPointerSpeed += (effectivePointerSpeed - smoothedPointerSpeed) * (1.0 - exp(-velRate * dt))
         if smoothedPointerSpeed < 2.0 { smoothedPointerSpeed = 0 }
 
         // 2. Oscillation / teasing / shake detection on raw pointer history
-        if !isDragging && !suppressedBySleepDeadzone && rollStage == .inactive {
+        if isCornerRestMode {
+            if !isDragging && rollStage == .inactive {
+                recordMotionSample(position: pointerPosition, speed: rawPointerSpeed)
+                analyzeCornerMotion(dt: dt, rawPointerSpeed: rawPointerSpeed)
+            } else {
+                motionSamples.removeAll(keepingCapacity: true)
+                isFascinatedTracking = false
+                cornerRecallTrackTime = 0.0
+            }
+        } else if !isDragging && !suppressedBySleepDeadzone && rollStage == .inactive {
             recordMotionSample(position: pointerPosition, speed: rawPointerSpeed)
             analyzeOscillationAndShake(dt: dt, rawPointerSpeed: rawPointerSpeed)
         } else {
@@ -513,49 +614,51 @@ public final class CatStateMachine: @unchecked Sendable {
         }
 
         // 3. Handle Sleep wake-up (gentle nudge-and-stop 8.5..26pt -> full open-eyes + deep stretch; >26pt -> immediate chase!)
-        if isRestingAsleep && !suppressedBySleepDeadzone && sleepDrift >= 8.5 {
-            idleDuration = 0
-            isDrowsySitting = false
-            perchState = .none
-            if sleepDrift > 26.0 {
-                // Cursor moved far away: skip lazy stretch and jump directly into pursuit!
-                activeOneShot = nil
-                isRunningMode = smoothedPointerSpeed > 320.0 || sleepDrift > 65.0
-                runMomentumHold = isRunningMode ? 0.22 : 0.0
-                switchClip(to: isRunningMode ? .run : .walk, blendDuration: 0.06)
-            } else {
-                // Gentle small nudge-and-stop (`e1a_s5_16px`, `e1c_s5_10px`): wake in place -> blissful play-bow stretch!
-                triggerOneShot(.wakeUp, interruptible: true, blendDuration: 0.08)
-                pendingCues.append(.wakeStretch)
-            }
-        }
-
-        // If user keeps pulling the cursor away (>32pt) DURING the lazy wake-up stretch, abort stretch immediately into chase!
-        if activeOneShot == .wakeUp {
-            if sleepDrift > 32.0 {
-                activeOneShot = nil
+        if !isCornerRestMode {
+            if isRestingAsleep && !suppressedBySleepDeadzone && sleepDrift >= 8.5 {
+                idleDuration = 0
+                isDrowsySitting = false
                 perchState = .none
-                isRunningMode = smoothedPointerSpeed > 320.0 || sleepDrift > 68.0
-                runMomentumHold = isRunningMode ? 0.20 : 0.0
-                switchClip(to: isRunningMode ? .run : .walk, blendDuration: 0.07)
+                if sleepDrift > 26.0 {
+                    // Cursor moved far away: skip lazy stretch and jump directly into pursuit!
+                    activeOneShot = nil
+                    isRunningMode = smoothedPointerSpeed > 320.0 || sleepDrift > 65.0
+                    runMomentumHold = isRunningMode ? 0.22 : 0.0
+                    switchClip(to: isRunningMode ? .run : .walk, blendDuration: 0.06)
+                } else {
+                    // Gentle small nudge-and-stop (`e1a_s5_16px`, `e1c_s5_10px`): wake in place -> blissful play-bow stretch!
+                    triggerOneShot(.wakeUp, interruptible: true, blendDuration: 0.08)
+                    pendingCues.append(.wakeStretch)
+                }
             }
-        }
 
-        // 4. Handle Sit micro-move perk-up (`d2_sit4px`, `d2_sit_start`): even a 4pt twitch springs cat onto all fours!
-        if isRestingSitting && !suppressedBySitDeadzone && sitDrift >= 3.0 {
-            idleDuration = 0
-            isDrowsySitting = false
-            perchState = .none
-            standUpAnticTimer = 0.16
-            if rawPointerSpeed > 340.0 {
-                isRunningMode = true
-                runMomentumHold = 0.20
-                switchClip(to: .run, blendDuration: 0.06)
-            } else if sitDrift >= 12.0 || rawPointerSpeed > 40.0 {
-                switchClip(to: .walk, blendDuration: 0.07)
-            } else {
-                // Tiny 3..11pt twitch: stand up alertly with flaring tail, then settle again if nothing moves!
-                switchClip(to: .idle, blendDuration: 0.06)
+            // If user keeps pulling the cursor away (>32pt) DURING the lazy wake-up stretch, abort stretch immediately into chase!
+            if activeOneShot == .wakeUp {
+                if sleepDrift > 32.0 {
+                    activeOneShot = nil
+                    perchState = .none
+                    isRunningMode = smoothedPointerSpeed > 320.0 || sleepDrift > 68.0
+                    runMomentumHold = isRunningMode ? 0.20 : 0.0
+                    switchClip(to: isRunningMode ? .run : .walk, blendDuration: 0.07)
+                }
+            }
+
+            // 4. Handle Sit micro-move perk-up (`d2_sit4px`, `d2_sit_start`): even a 4pt twitch springs cat onto all fours!
+            if isRestingSitting && !suppressedBySitDeadzone && sitDrift >= 3.0 {
+                idleDuration = 0
+                isDrowsySitting = false
+                perchState = .none
+                standUpAnticTimer = 0.16
+                if rawPointerSpeed > 340.0 {
+                    isRunningMode = true
+                    runMomentumHold = 0.20
+                    switchClip(to: .run, blendDuration: 0.06)
+                } else if sitDrift >= 12.0 || rawPointerSpeed > 40.0 {
+                    switchClip(to: .walk, blendDuration: 0.07)
+                } else {
+                    // Tiny 3..11pt twitch: stand up alertly with flaring tail, then settle again if nothing moves!
+                    switchClip(to: .idle, blendDuration: 0.06)
+                }
             }
         }
 
@@ -567,7 +670,7 @@ public final class CatStateMachine: @unchecked Sendable {
         let isRollingNow = (rollStage != .inactive)
 
         // 6. Determine movement intent & perch state
-        let isPointerActivelyMoving = effectivePointerSpeed > 22.0 || smoothedPointerSpeed > 24.0 || effectiveStepDist > 1.5
+        let isPointerActivelyMoving = !isCornerRestMode && (effectivePointerSpeed > 22.0 || smoothedPointerSpeed > 24.0 || effectiveStepDist > 1.5)
         if isPointerActivelyMoving && activeOneShot != .wakeUp && !isFascinatedTracking {
             perchState = .none
             idleDuration = 0
@@ -593,7 +696,132 @@ public final class CatStateMachine: @unchecked Sendable {
         let activeClickPin = isDragging || activeOneShot == .leftPaw || activeOneShot == .rightPaw || activeOneShot == .bothPaws
         var useCriticallyDampedYaw = false
 
-        if let pending = pendingClick {
+        if isCornerRestMode {
+            targetPosition = cornerAnchor
+
+            let cornerDx = Double(cornerAnchor.x - position.x)
+            let cornerDy = Double(cornerAnchor.y - position.y)
+            let cornerDist = hypot(cornerDx, cornerDy)
+
+            if isFascinatedTracking {
+                // Reused fascinated head-tracking planted right in the bottom-right corner:
+                // orient front-3/4 toward viewer and swivel head left-right tracking the wave!
+                currentChaseSpeed *= exp(-22.0 * dt)
+                if cornerDist > 0.35 && cornerDist <= 85.0 {
+                    let alpha = 1.0 - exp(-10.0 * dt)
+                    position = CGPoint(
+                        x: position.x + CGFloat(cornerDx * alpha),
+                        y: position.y + CGFloat(cornerDy * alpha)
+                    )
+                }
+                targetYaw = -0.28
+                let axisDelta = cornerWaveUsesVerticalAxis
+                    ? (Double(pointerPosition.y) - cornerWaveCenterY)
+                    : (Double(pointerPosition.x) - cornerWaveCenterX)
+                let normalized = axisDelta / max(70.0, cornerWaveHalfSpan)
+                let desiredHeadYaw = min(0.95, max(-0.95, atan(normalized * 1.45) * 0.92))
+                fascinatedHeadYaw += (desiredHeadYaw - fascinatedHeadYaw) * (1.0 - exp(-24.0 * dt))
+                let desiredRoll = min(0.14, max(-0.14, -desiredHeadYaw * 0.14))
+                fascinatedHeadRoll += (desiredRoll - fascinatedHeadRoll) * (1.0 - exp(-18.0 * dt))
+            } else if perchState == .walkingToPerch && !isRollingNow && activeOneShot == nil {
+                fascinatedHeadYaw *= exp(-14.0 * dt)
+                fascinatedHeadRoll *= exp(-14.0 * dt)
+                // Arrived at bottom-right corner: pivot smoothly in place to `-π/4`
+                // facing inward toward the desktop while stepping paws cleanly via IK.
+                currentChaseSpeed = 0
+                useCriticallyDampedYaw = true
+
+                let orbitAngularSpeed = 95.0 / CatRigSpec.pawReachRigUnits
+                let rem = Self.shortestAngleDelta(from: orbitDesiredYaw, to: Self.canonicalRestYaw)
+                let maxStep = orbitAngularSpeed * dt
+                if abs(rem) <= maxStep {
+                    orbitDesiredYaw = Self.canonicalRestYaw
+                } else {
+                    orbitDesiredYaw = Self.wrapAngle(orbitDesiredYaw + (rem >= 0 ? maxStep : -maxStep))
+                }
+                targetYaw = orbitDesiredYaw
+                advanceYawCriticallyDamped(toward: targetYaw, dt: dt)
+
+                if cornerDist > 0.2 {
+                    let alpha = 1.0 - exp(-14.0 * dt)
+                    position = CGPoint(
+                        x: position.x + CGFloat(cornerDx * alpha),
+                        y: position.y + CGFloat(cornerDy * alpha)
+                    )
+                } else {
+                    position = cornerAnchor
+                }
+
+                let yawErr = abs(Self.shortestAngleDelta(from: yaw, to: Self.canonicalRestYaw))
+                if yawErr < 0.035 && cornerDist < 2.2 {
+                    perchState = .settled
+                    position = cornerAnchor
+                    targetYaw = Self.canonicalRestYaw
+                    orbitDesiredYaw = Self.canonicalRestYaw
+                    idleDuration = max(idleDuration, 0.50)
+                    cornerPhaseElapsed = 0.0
+                }
+            } else if perchState == .settled && cornerDist <= 85.0 {
+                fascinatedHeadYaw *= exp(-14.0 * dt)
+                fascinatedHeadRoll *= exp(-14.0 * dt)
+                // Already resting in the corner: smoothly track minor anchor changes
+                // (e.g. Size slider or Dock visibility) without waking from sleep.
+                currentChaseSpeed = 0
+                if !isRollingNow && activeOneShot != .meow {
+                    targetYaw = Self.canonicalRestYaw
+                }
+                if cornerDist < 0.35 {
+                    position = cornerAnchor
+                } else {
+                    let alpha = 1.0 - exp(-12.0 * dt)
+                    position = CGPoint(
+                        x: position.x + CGFloat(cornerDx * alpha),
+                        y: position.y + CGFloat(cornerDy * alpha)
+                    )
+                }
+            } else if cornerDist < 0.35 {
+                fascinatedHeadYaw *= exp(-14.0 * dt)
+                fascinatedHeadRoll *= exp(-14.0 * dt)
+                position = cornerAnchor
+                currentChaseSpeed = 0
+                if perchState == .settled && !isRollingNow && activeOneShot != .meow {
+                    targetYaw = Self.canonicalRestYaw
+                }
+            } else if activeOneShot == nil && !isRollingNow {
+                fascinatedHeadYaw *= exp(-14.0 * dt)
+                fascinatedHeadRoll *= exp(-14.0 * dt)
+                // Smoothly walk or trot over to the bottom-right corner anchor.
+                if cornerDist > 4.5 {
+                    perchState = .none
+                    idleDuration = 0
+                    cornerPhaseElapsed = 0
+                    isDrowsySitting = false
+                    if currentClip == .sleep || currentClip == .lieDown {
+                        activeOneShot = nil
+                    }
+                    targetYaw = atan2(cornerDx, -cornerDy)
+                }
+                let maxSpeed: Double
+                if isRunningMode {
+                    maxSpeed = max(680.0, min(980.0, 520.0 + cornerDist * 2.2)) * scaleFactor
+                } else {
+                    maxSpeed = max(230.0, min(370.0, 150.0 + cornerDist * 4.5)) * scaleFactor
+                }
+                let arrivalGain = isRunningMode ? 11.5 : 10.5
+                let desiredSpeed = min(maxSpeed, cornerDist * arrivalGain)
+                let accelRate = desiredSpeed > currentChaseSpeed ? 18.0 : 22.0
+                currentChaseSpeed += (desiredSpeed - currentChaseSpeed) * (1.0 - exp(-accelRate * dt))
+                let step = min(cornerDist, currentChaseSpeed * dt)
+                position = CGPoint(
+                    x: position.x + CGFloat((cornerDx / cornerDist) * step),
+                    y: position.y + CGFloat((cornerDy / cornerDist) * step)
+                )
+            } else {
+                fascinatedHeadYaw *= exp(-14.0 * dt)
+                fascinatedHeadRoll *= exp(-14.0 * dt)
+                currentChaseSpeed = 0
+            }
+        } else if let pending = pendingClick {
             // Sprint straight toward the dot to execute the click right on top of it (`e3_farclick`)!
             let clickAnchorCenter = Self.computeAlignedBodyCenter(
                 pointer: pointerPosition,
@@ -805,9 +1033,14 @@ public final class CatStateMachine: @unchecked Sendable {
 
         // 8. Recompute body distance & locomotion / perch / idle state arbitration
         let bodyDistAfterStep = hypot(Double(targetPosition.x - position.x), Double(targetPosition.y - position.y))
-        let isChasing = !suppressedBySleepDeadzone && !suppressedBySitDeadzone && !isFascinatedTracking && perchState != .walkingToPerch && (
-            isPointerActivelyMoving || bodyDistAfterStep > 4.2 || isPouncing
-        )
+        let isChasing: Bool
+        if isCornerRestMode {
+            isChasing = !isFascinatedTracking && perchState != .settled && perchState != .walkingToPerch && activeOneShot == nil && !isRollingNow && bodyDistAfterStep > 4.2
+        } else {
+            isChasing = !suppressedBySleepDeadzone && !suppressedBySitDeadzone && !isFascinatedTracking && perchState != .walkingToPerch && (
+                isPointerActivelyMoving || bodyDistAfterStep > 4.2 || isPouncing
+            )
+        }
 
         if isDragging {
             dragSpeed += (rawPointerSpeed - dragSpeed) * (1.0 - exp(-14.0 * dt))
@@ -834,20 +1067,24 @@ public final class CatStateMachine: @unchecked Sendable {
         if !isChasing && !isDragging && !isRollingNow && !isFascinatedTracking && pendingClick == nil && activeOneShot == nil && !isRestingAsleep {
             switch perchState {
             case .none:
-                let perchPos = canonicalPerchCenter(for: pointerPosition)
+                let perchPos = isCornerRestMode ? cornerAnchor : canonicalPerchCenter(for: pointerPosition)
                 let distToPerch = hypot(Double(perchPos.x - position.x), Double(perchPos.y - position.y))
                 let yawErr = abs(Self.shortestAngleDelta(from: yaw, to: Self.canonicalRestYaw))
                 if distToPerch < 4.5 && yawErr < 0.16 {
-                    // Already facing the canonical upper-right perch: settle directly without unnecessary walk-around
+                    // Already facing the canonical resting yaw: settle directly without unnecessary walk-around
                     perchState = .settled
                     targetYaw = Self.canonicalRestYaw
                     orbitDesiredYaw = Self.canonicalRestYaw
+                    if isCornerRestMode {
+                        cornerPhaseElapsed = 0.0
+                    }
                 } else {
                     perchState = .dwell(0.0)
                 }
             case .dwell(let elapsed):
                 let next = elapsed + dt
-                if next >= 0.42 {
+                let dwellDuration = isCornerRestMode ? 0.20 : 0.42
+                if next >= dwellDuration {
                     perchState = .walkingToPerch
                     orbitDesiredYaw = yaw
                     yawVelocity = 0
@@ -858,9 +1095,15 @@ public final class CatStateMachine: @unchecked Sendable {
                 break
             case .settled:
                 idleDuration += dt
+                if isCornerRestMode {
+                    cornerPhaseElapsed += dt
+                }
             }
         } else if isRestingAsleep && perchState == .settled {
             idleDuration += dt
+            if isCornerRestMode {
+                cornerPhaseElapsed += dt
+            }
         }
 
         // Playback speed scaling
@@ -895,10 +1138,22 @@ public final class CatStateMachine: @unchecked Sendable {
                 activeOneShot = nil
                 if oneShot == .lieDown {
                     sleepAnchorPointer = pointerPosition
+                    cornerPhaseElapsed = 0.0
                     switchClip(to: .sleep)
                 } else if oneShot == .wakeUp {
-                    perchState = .none
-                    selectLocomotionOrIdleClip(isMoving: isChasing)
+                    if isCornerRestMode {
+                        perchState = .settled
+                        idleDuration = 0.0
+                        cornerPhaseElapsed = 0.0
+                        if isAutonomousCornerWake {
+                            cornerCycleIndex += 1
+                            isAutonomousCornerWake = false
+                        }
+                        selectLocomotionOrIdleClip(isMoving: false)
+                    } else {
+                        perchState = .none
+                        selectLocomotionOrIdleClip(isMoving: isChasing)
+                    }
                 } else {
                     selectLocomotionOrIdleClip(isMoving: isChasing)
                 }
@@ -907,6 +1162,8 @@ public final class CatStateMachine: @unchecked Sendable {
             if currentClip != .roll { switchClip(to: .roll) }
         } else if isFascinatedTracking {
             if currentClip != .idle { switchClip(to: .idle, blendDuration: 0.07) }
+        } else if pendingCornerRecallActivation {
+            if currentClip != .run { switchClip(to: .run, blendDuration: 0.05) }
         } else if perchState == .walkingToPerch {
             if currentClip != .walk { switchClip(to: .walk, blendDuration: 0.14) }
         } else if isSystemBusy && !isChasing {
@@ -999,6 +1256,8 @@ public final class CatStateMachine: @unchecked Sendable {
 
         let emitted = pendingCues
         pendingCues.removeAll(keepingCapacity: true)
+        let activatedFollowFromCorner = pendingCornerRecallActivation
+        pendingCornerRecallActivation = false
 
         return CatFrameSnapshot(
             position: position,
@@ -1008,11 +1267,40 @@ public final class CatStateMachine: @unchecked Sendable {
                 ? ((progress.truncatingRemainder(dividingBy: 1.0)) + 1.0).truncatingRemainder(dividingBy: 1.0)
                 : min(max(progress, 0.0), 1.0),
             pose: finalPose,
-            soundCues: emitted
+            soundCues: emitted,
+            didActivateFollowFromCorner: activatedFollowFromCorner
         )
     }
 
     // MARK: - Helpers
+
+    /// Computes a safe resting body-center coordinate in the bottom-right corner of `visibleFrame`
+    /// (Cocoa screen coordinates: origin bottom-left, +X right, +Y up), keeping paws, tail,
+    /// sticker outline, and ground shadow cleanly inside the display area across all scales.
+    public static func cornerAnchor(
+        in visibleFrame: CGRect,
+        pixelsPerUnit: Double
+    ) -> CGPoint {
+        let ppu = max(16.0, pixelsPerUnit)
+        let rightMargin = CGFloat(ppu * 1.15 + 16.0)
+        let bottomMargin = CGFloat(ppu * 1.05 + 12.0)
+
+        let x: CGFloat
+        if visibleFrame.width <= rightMargin * 2.0 {
+            x = visibleFrame.midX
+        } else {
+            x = visibleFrame.maxX - rightMargin
+        }
+
+        let y: CGFloat
+        if visibleFrame.height <= bottomMargin * 2.0 {
+            y = visibleFrame.midY
+        } else {
+            y = visibleFrame.minY + bottomMargin
+        }
+
+        return CGPoint(x: x.rounded(), y: y.rounded())
+    }
 
     /// Computes the render-box center that places the cat's front paw contact zone directly on `pointer`.
     public static func computeAlignedBodyCenter(
@@ -1142,6 +1430,11 @@ public final class CatStateMachine: @unchecked Sendable {
             return
         }
 
+        if isCornerRestMode && perchState == .settled {
+            selectCornerRestClip()
+            return
+        }
+
         if config.idleSleepEnabled && perchState == .settled {
             if currentClip == .sleep {
                 isDrowsySitting = false
@@ -1173,6 +1466,345 @@ public final class CatStateMachine: @unchecked Sendable {
         if currentClip != .idle {
             switchClip(to: .idle)
         }
+    }
+
+    /// Gentle, silent autonomous routine while chilling by itself in the bottom-right corner.
+    private func selectCornerRestClip() {
+        let awakeDurations = [11.0, 14.0, 12.5]
+        let napDurations = [20.0, 26.0, 23.0]
+        let slot = cornerCycleIndex % awakeDurations.count
+        let sitEnd = awakeDurations[slot]
+        let napDuration = napDurations[slot]
+
+        if config.idleSleepEnabled {
+            if currentClip == .sleep {
+                isDrowsySitting = false
+                drowsySitFactor = 0.0
+                if cornerPhaseElapsed >= napDuration {
+                    isAutonomousCornerWake = true
+                    cornerPhaseElapsed = 0.0
+                    triggerOneShot(.wakeUp, interruptible: true, blendDuration: 0.14)
+                }
+                return
+            }
+            if idleDuration >= sitEnd {
+                let wasSitting = (currentClip == .sit)
+                let priorDrowsyFactor = wasSitting ? drowsySitFactor : 0.0
+                isDrowsySitting = false
+                drowsySitFactor = 0.0
+                cornerPhaseElapsed = 0.0
+                sleepAnchorPointer = pointerPosition
+                enterLieDown(fromSitting: wasSitting, drowsyFactor: priorDrowsyFactor)
+                return
+            }
+            if idleDuration >= 2.2 {
+                let drowsyStart = sitEnd - 1.8
+                isDrowsySitting = idleDuration >= drowsyStart
+                drowsySitFactor = smoothstep(drowsyStart, sitEnd - 0.25, idleDuration)
+                if currentClip != .sit {
+                    sitAnchorPointer = pointerPosition
+                    switchClip(to: .sit, blendDuration: 0.34)
+                }
+                return
+            }
+        } else {
+            if currentClip == .sleep {
+                idleDuration = 0.0
+                cornerPhaseElapsed = 0.0
+                isDrowsySitting = false
+                drowsySitFactor = 0.0
+                switchClip(to: .idle, blendDuration: 0.22)
+                return
+            }
+            let cycleLen = 15.0
+            if idleDuration >= cycleLen {
+                idleDuration = 0.0
+                standUpAnticTimer = 0.16
+                switchClip(to: .idle, blendDuration: 0.20)
+                return
+            }
+            if idleDuration >= 2.5 {
+                isDrowsySitting = false
+                drowsySitFactor = 0.0
+                if currentClip != .sit {
+                    sitAnchorPointer = pointerPosition
+                    switchClip(to: .sit, blendDuration: 0.34)
+                }
+                return
+            }
+        }
+
+        isDrowsySitting = false
+        drowsySitFactor = 0.0
+        if currentClip != .idle {
+            switchClip(to: .idle)
+        }
+    }
+
+    private func handleFollowModeTransition(from oldMode: CursorFollowMode, to newMode: CursorFollowMode) {
+        let preservingRecallPounce = (oldMode == .cornerRest && newMode != .cornerRest && pendingCornerRecallPounce)
+        pendingCornerRecallActivation = false
+        pendingCornerRecallPounce = false
+        cornerRecallTrackTime = 0.0
+        previousPointerPosition = pointerPosition
+        smoothedPointerSpeed = 0
+        motionSamples.removeAll(keepingCapacity: true)
+        isFascinatedTracking = false
+        isPouncing = preservingRecallPounce
+        pendingClick = nil
+        isAutonomousCornerWake = false
+
+        if newMode == .cornerRest {
+            isLeftMouseDown = false
+            isDragging = false
+            dragSpeed = 0
+            stopRollImmediately()
+            cornerPhaseElapsed = 0.0
+
+            let dist = hypot(Double(cornerAnchor.x - position.x), Double(cornerAnchor.y - position.y))
+            if dist > 4.5 {
+                perchState = .none
+                idleDuration = 0.0
+                isDrowsySitting = false
+                if currentClip == .sleep || currentClip == .lieDown || currentClip == .drag || currentClip == .roll || activeOneShot == .wakeUp {
+                    activeOneShot = nil
+                    isRunningMode = dist >= 90.0
+                    runMomentumHold = isRunningMode ? 0.20 : 0.0
+                    switchClip(to: isRunningMode ? .run : .walk, blendDuration: 0.08)
+                }
+            } else {
+                if currentClip == .drag || currentClip == .roll {
+                    switchClip(to: .idle, blendDuration: 0.10)
+                }
+            }
+        } else if oldMode == .cornerRest {
+            idleDuration = 0.0
+            cornerPhaseElapsed = 0.0
+            isDrowsySitting = false
+            perchState = .none
+
+            if currentClip == .sleep || currentClip == .lieDown || activeOneShot == .wakeUp {
+                activeOneShot = nil
+            }
+            if preservingRecallPounce {
+                isRunningMode = true
+                runMomentumHold = max(runMomentumHold, 0.35)
+                if currentClip != .run {
+                    switchClip(to: .run, blendDuration: 0.05)
+                }
+                return
+            }
+            let target = Self.computeAlignedBodyCenter(
+                pointer: pointerPosition,
+                clip: .idle,
+                yaw: yaw,
+                followMode: newMode,
+                pixelsPerUnit: pixelsPerUnit
+            )
+            let dist = hypot(Double(target.x - position.x), Double(target.y - position.y))
+            if dist > 16.0 {
+                isRunningMode = dist >= 64.0
+                runMomentumHold = isRunningMode ? 0.22 : 0.0
+                switchClip(to: isRunningMode ? .run : .walk, blendDuration: 0.08)
+            } else if currentClip == .sleep || currentClip == .lieDown {
+                switchClip(to: .idle, blendDuration: 0.10)
+            }
+        }
+    }
+
+    private func isPointerNearCornerCat(_ point: CGPoint) -> Bool {
+        let cornerDist = hypot(Double(cornerAnchor.x - position.x), Double(cornerAnchor.y - position.y))
+        guard cornerDist <= 24.0 else { return false }
+        let visualCenter = CGPoint(
+            x: position.x,
+            y: position.y - CGFloat(pixelsPerUnit * 0.15)
+        )
+        let hitRadius = max(32.0, pixelsPerUnit * 0.90)
+        return hypot(Double(point.x - visualCenter.x), Double(point.y - visualCenter.y)) <= hitRadius
+    }
+
+    private func triggerCornerInPlaceTap(clip: CatClip, intensity: Float) {
+        idleDuration = 0
+        cornerPhaseElapsed = 0
+        cornerRecallTrackTime = 0
+        pendingCornerRecallActivation = false
+        pendingCornerRecallPounce = false
+        isAutonomousCornerWake = false
+        isDrowsySitting = false
+        isFascinatedTracking = false
+        isPouncing = false
+        pendingClick = nil
+        stopRollImmediately()
+        triggerOneShot(clip, interruptible: true, blendDuration: 0.03)
+        pendingCues.append(.pawTap(intensity: intensity))
+    }
+
+    private func computeMotionWindowStats() -> MotionWindowStats? {
+        guard motionSamples.count >= 6 else { return nil }
+
+        var reversals = 0
+        var lastDir: CGVector?
+        var totalPath: Double = 0
+        var lastStrokeStart = motionSamples[0].position
+        var minX = Double(motionSamples[0].position.x)
+        var maxX = minX
+        var minY = Double(motionSamples[0].position.y)
+        var maxY = minY
+
+        for i in 1..<motionSamples.count {
+            let prev = motionSamples[i - 1]
+            let curr = motionSamples[i]
+            let cx = Double(curr.position.x)
+            let cy = Double(curr.position.y)
+            minX = min(minX, cx); maxX = max(maxX, cx)
+            minY = min(minY, cy); maxY = max(maxY, cy)
+
+            totalPath += hypot(cx - Double(prev.position.x), cy - Double(prev.position.y))
+
+            let strokeX = cx - Double(lastStrokeStart.x)
+            let strokeY = cy - Double(lastStrokeStart.y)
+            let strokeLen = hypot(strokeX, strokeY)
+            if strokeLen >= 16.0 {
+                let dir = CGVector(dx: strokeX / strokeLen, dy: strokeY / strokeLen)
+                if let prevDir = lastDir {
+                    let dot = Double(prevDir.dx * dir.dx + prevDir.dy * dir.dy)
+                    if dot < -0.45 {
+                        reversals += 1
+                    }
+                }
+                lastDir = dir
+                lastStrokeStart = curr.position
+            }
+        }
+
+        let span = max(0.15, motionSamples.last!.time - motionSamples.first!.time)
+        let avgSpeed = totalPath / span
+        let oscSpan = hypot(maxX - minX, maxY - minY)
+
+        return MotionWindowStats(
+            reversals: reversals,
+            totalPath: totalPath,
+            avgSpeed: avgSpeed,
+            oscSpan: oscSpan,
+            minX: minX,
+            maxX: maxX,
+            minY: minY,
+            maxY: maxY
+        )
+    }
+
+    /// Analyzes cursor motion while resting in the bottom-right corner:
+    /// 1. Fast wide-range shake anywhere on screen -> wakes & reuses `isFascinatedTracking`
+    ///    left-right head swiveling, then activates cursor-following mode with a pounce.
+    /// 2. Gentle rub directly over the cat -> purrs in place without leaving the corner.
+    private func analyzeCornerMotion(dt: Double, rawPointerSpeed: Double) {
+        if isFascinatedTracking {
+            cornerRecallTrackTime += dt
+            if rawPointerSpeed < 48.0 {
+                fascinatedStillTimer += dt
+            } else {
+                fascinatedStillTimer = 0
+            }
+
+            if let stats = computeMotionWindowStats() {
+                if stats.reversals >= 1 {
+                    fascinatedNoReverseTimer = 0
+                    let midX = (stats.minX + stats.maxX) * 0.5
+                    let midY = (stats.minY + stats.maxY) * 0.5
+                    let alpha = 1.0 - exp(-6.0 * dt)
+                    cornerWaveCenterX += (midX - cornerWaveCenterX) * alpha
+                    cornerWaveCenterY += (midY - cornerWaveCenterY) * alpha
+                    let axisSpan = cornerWaveUsesVerticalAxis ? (stats.maxY - stats.minY) : (stats.maxX - stats.minX)
+                    let targetHalf = max(70.0, axisSpan * 0.5)
+                    cornerWaveHalfSpan += (targetHalf - cornerWaveHalfSpan) * alpha
+                } else {
+                    fascinatedNoReverseTimer += dt
+                }
+            } else {
+                fascinatedNoReverseTimer += dt
+            }
+
+            let userStoppedWaving = cornerRecallTrackTime >= 0.45 && (fascinatedStillTimer >= 0.12 || fascinatedNoReverseTimer >= 0.35)
+            let continuousShakeComplete = cornerRecallTrackTime >= 1.25
+            if userStoppedWaving || continuousShakeComplete {
+                finishCornerRecallIntoFollow()
+            }
+            return
+        }
+
+        guard shakeCooldown <= 0 else { return }
+        guard let stats = computeMotionWindowStats() else { return }
+
+        // 1. Fast wide-range shake -> wake & enter reused left-right head-tracking before activating follow
+        let canInterruptForRecall = (activeOneShot == nil || activeOneShot == .lieDown || activeOneShot == .wakeUp)
+        if canInterruptForRecall &&
+            stats.reversals >= 3 &&
+            stats.oscSpan >= 180.0 &&
+            stats.totalPath >= 450.0 &&
+            stats.avgSpeed >= 900.0 {
+            activeOneShot = nil
+            isAutonomousCornerWake = false
+            isFascinatedTracking = true
+            isPouncing = false
+            isRunningMode = false
+            idleDuration = 0
+            cornerPhaseElapsed = 0
+            isDrowsySitting = false
+            drowsySitFactor = 0
+            fascinatedStillTimer = 0
+            fascinatedNoReverseTimer = 0
+            cornerRecallTrackTime = 0
+            cornerWaveCenterX = (stats.minX + stats.maxX) * 0.5
+            cornerWaveCenterY = (stats.minY + stats.maxY) * 0.5
+            let spanX = stats.maxX - stats.minX
+            let spanY = stats.maxY - stats.minY
+            cornerWaveUsesVerticalAxis = (spanX < 50.0 && spanY >= 80.0)
+            cornerWaveHalfSpan = max(70.0, (cornerWaveUsesVerticalAxis ? spanY : spanX) * 0.5)
+            targetYaw = -0.28
+            switchClip(to: .idle, blendDuration: 0.08)
+            return
+        }
+
+        // 2. Gentle rub directly over the cat -> purr in place
+        if config.reactToShake &&
+            activeOneShot != .spinAndFall &&
+            activeOneShot != .purrAndTurn &&
+            perchState == .settled &&
+            isPointerNearCornerCat(pointerPosition) &&
+            stats.reversals >= 3 &&
+            stats.oscSpan <= 90.0 &&
+            stats.totalPath >= 120.0 &&
+            stats.avgSpeed >= 220.0 {
+            shakeCooldown = 2.0
+            idleDuration = 0
+            cornerPhaseElapsed = 0
+            isAutonomousCornerWake = false
+            isDrowsySitting = false
+            stopRollImmediately()
+            motionSamples.removeAll(keepingCapacity: true)
+            triggerOneShot(.purrAndTurn, interruptible: true)
+            pendingCues.append(.purr)
+        }
+    }
+
+    private func finishCornerRecallIntoFollow() {
+        isFascinatedTracking = false
+        cornerRecallTrackTime = 0.0
+        fascinatedStillTimer = 0.0
+        fascinatedNoReverseTimer = 0.0
+        shakeCooldown = 1.6
+        motionSamples.removeAll(keepingCapacity: true)
+        perchState = .none
+        idleDuration = 0.0
+        cornerPhaseElapsed = 0.0
+        isDrowsySitting = false
+        isAutonomousCornerWake = false
+        isPouncing = true
+        isRunningMode = true
+        runMomentumHold = 0.35
+        pendingCornerRecallActivation = true
+        pendingCornerRecallPounce = true
+        switchClip(to: .run, blendDuration: 0.05)
     }
 
     private func enterLieDown(fromSitting: Bool, drowsyFactor: Double) {

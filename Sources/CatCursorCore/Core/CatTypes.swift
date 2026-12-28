@@ -123,17 +123,24 @@ public enum CatCoat: String, CaseIterable, Codable, Sendable, Identifiable {
     }
 }
 
-/// Positioning mode of the cat overlay relative to the macOS pointer hotspot.
+/// Positioning mode of the cat overlay relative to the macOS pointer hotspot or display corner.
 public enum CursorFollowMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case onPointer
     case companion
+    case cornerRest
 
     public var id: String { rawValue }
+
+    /// Whether the cat actively tracks and follows the macOS pointer.
+    public var followsCursor: Bool {
+        self != .cornerRest
+    }
 
     public var displayName: String {
         switch self {
         case .onPointer: return "On cursor"
         case .companion: return "Companion"
+        case .cornerRest: return "Corner"
         }
     }
 
@@ -144,6 +151,8 @@ public enum CursorFollowMode: String, CaseIterable, Codable, Sendable, Identifia
             return .zero
         case .companion:
             return CGPoint(x: 28, y: -22)
+        case .cornerRest:
+            return .zero
         }
     }
 }

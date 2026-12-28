@@ -46,6 +46,7 @@ public struct AppStrings: Sendable {
 
     public var appName: String { pick("猫咪光标", "Cat cursor") }
     public var statusActive: String { pick("桌面运行中", "Active on desktop") }
+    public var statusCornerRest: String { pick("右下角呆着中", "Resting in corner") }
     public var statusPaused: String { pick("已暂停 (⌘⌥P)", "Paused (Cmd+Opt+P)") }
     public var pause: String { pick("暂停", "Pause") }
     public var resume: String { pick("继续", "Resume") }
@@ -168,6 +169,7 @@ extension CursorFollowMode {
         switch self {
         case .onPointer: return "跟随光标"
         case .companion: return "伴随模式"
+        case .cornerRest: return "角落呆着"
         }
     }
 }

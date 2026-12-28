@@ -7,14 +7,37 @@ import CatCursorCore
 /// behavioral state machine, audio synthesizer, and Mechanism Inspector window.
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let settings = AppSettings()
-    private let stateMachine = CatStateMachine(initialPosition: NSEvent.mouseLocation)
+    private let settings: AppSettings
+    private let stateMachine: CatStateMachine
     private let overlayWindow = CatOverlayWindow()
     private let pointerDotWindow = PointerDotWindow()
     private let inputMonitor = InputMonitor()
     private let volumeMonitor = VolumeMonitor()
     private let soundEngine = SoundEngine()
     private var inspectorController: MechanismInspectorWindowController?
+    private var cachedCornerAnchor: CGPoint
+
+    public override init() {
+        let settings = AppSettings()
+        self.settings = settings
+        let ppu = CatOverlayWindow.basePixelsPerUnit * settings.sizeScale
+        let initialCorner = Self.computeCornerAnchor(pixelsPerUnit: ppu)
+        self.cachedCornerAnchor = initialCorner
+        let pointer = NSEvent.mouseLocation
+        self.stateMachine = CatStateMachine(
+            initialPosition: settings.followMode == .cornerRest ? initialCorner : pointer,
+            config: CatBehaviorConfig(
+                reactToVolume: settings.reactToVolume,
+                reactToShake: settings.reactToShake,
+                reactToScroll: settings.reactToScroll,
+                idleSleepEnabled: settings.idleSleepEnabled
+            ),
+            followMode: settings.followMode,
+            pixelsPerUnit: ppu,
+            cornerAnchor: initialCorner
+        )
+        super.init()
+    }
 
     private func getOrCreateInspectorController() -> MechanismInspectorWindowController {
         if let existing = inspectorController {
@@ -125,9 +148,27 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.syncSettingsToSubsystems()
             }
             .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in
+                self?.refreshCornerAnchor()
+            }
+            .store(in: &cancellables)
+    }
+
+    private static func computeCornerAnchor(pixelsPerUnit: Double) -> CGPoint {
+        let screen = NSScreen.screens.first ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        return CatStateMachine.cornerAnchor(in: visibleFrame, pixelsPerUnit: pixelsPerUnit)
+    }
+
+    private func refreshCornerAnchor() {
+        let ppu = CatOverlayWindow.basePixelsPerUnit * settings.sizeScale
+        cachedCornerAnchor = Self.computeCornerAnchor(pixelsPerUnit: ppu)
     }
 
     private func syncSettingsToSubsystems() {
+        refreshCornerAnchor()
         soundEngine.coat = settings.coat
         soundEngine.soundPolicy = settings.soundPolicy
         soundEngine.masterVolume = Float(settings.soundVolume)
@@ -142,6 +183,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         inspectorController?.updateLanguage(settings.language)
         if settings.isEnabled {
             overlayWindow.show()
+            if !settings.followMode.followsCursor {
+                pointerDotWindow.hide()
+            }
         } else {
             soundEngine.syncState(clip: .idle, coat: settings.coat, dt: 1.0 / 60.0, active: false)
             overlayWindow.hide()
@@ -232,10 +276,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         stateMachine.updatePointer(
             pointer,
             followMode: settings.followMode,
-            pixelsPerUnit: ppu
+            pixelsPerUnit: ppu,
+            cornerAnchor: cachedCornerAnchor
         )
 
         let snapshot = stateMachine.tick(dt: dt)
+        if snapshot.didActivateFollowFromCorner && !settings.followMode.followsCursor {
+            settings.activateCursorFollow()
+            stateMachine.updatePointer(
+                pointer,
+                followMode: settings.followMode,
+                pixelsPerUnit: ppu,
+                cornerAnchor: cachedCornerAnchor
+            )
+        }
         soundEngine.syncState(
             clip: snapshot.clip,
             coat: settings.coat,
@@ -259,7 +313,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         pointerDotWindow.update(
             pointerScreenPos: pointer,
             style: settings.pointerDotStyle,
-            enabled: settings.isEnabled
+            enabled: settings.isEnabled && settings.followMode.followsCursor
         )
     }
 }

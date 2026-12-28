@@ -15,6 +15,7 @@ public final class AppSettings: ObservableObject {
         static let coat = "catcursor.coat"
         static let sizeScale = "catcursor.sizeScale"
         static let followMode = "catcursor.followMode"
+        static let lastCursorFollowMode = "catcursor.lastCursorFollowMode"
         static let pointerDotStyle = "catcursor.pointerDotStyle"
         static let showHotspotDot = "catcursor.showHotspotDot"
         static let soundEnabled = "catcursor.soundEnabled"
@@ -60,8 +61,15 @@ public final class AppSettings: ObservableObject {
         }
     }
 
+    /// Most recent cursor-following mode (`.onPointer` or `.companion`) restored when leaving `.cornerRest`.
+    public private(set) var lastCursorFollowMode: CursorFollowMode
+
     @Published public var followMode: CursorFollowMode {
         didSet {
+            if followMode.followsCursor {
+                lastCursorFollowMode = followMode
+                defaults.set(followMode.rawValue, forKey: Keys.lastCursorFollowMode)
+            }
             defaults.set(followMode.rawValue, forKey: Keys.followMode)
             didChange.send()
         }
@@ -177,7 +185,14 @@ public final class AppSettings: ObservableObject {
         self.coat = (defaults.string(forKey: Keys.coat).flatMap(CatCoat.init)) ?? .black
         let savedScale = defaults.object(forKey: Keys.sizeScale) as? Double ?? 1.0
         self.sizeScale = min(max(savedScale, 0.6), 1.6)
-        self.followMode = (defaults.string(forKey: Keys.followMode).flatMap(CursorFollowMode.init)) ?? .onPointer
+        let savedFollowMode = (defaults.string(forKey: Keys.followMode).flatMap(CursorFollowMode.init)) ?? .onPointer
+        let savedLastCursorMode = defaults.string(forKey: Keys.lastCursorFollowMode).flatMap(CursorFollowMode.init)
+        if let savedLastCursorMode, savedLastCursorMode.followsCursor {
+            self.lastCursorFollowMode = savedLastCursorMode
+        } else {
+            self.lastCursorFollowMode = savedFollowMode.followsCursor ? savedFollowMode : .onPointer
+        }
+        self.followMode = savedFollowMode
         if let savedDot = defaults.string(forKey: Keys.pointerDotStyle).flatMap(PointerDotStyle.init) {
             self.pointerDotStyle = savedDot
         } else {
@@ -205,5 +220,13 @@ public final class AppSettings: ObservableObject {
 
     public func toggleLanguage() {
         language = language.toggled
+    }
+
+    /// Restores the last active cursor-following mode (`.onPointer` or `.companion`) when leaving `.cornerRest`.
+    public func activateCursorFollow() {
+        let target = lastCursorFollowMode.followsCursor ? lastCursorFollowMode : .onPointer
+        if followMode != target {
+            followMode = target
+        }
     }
 }

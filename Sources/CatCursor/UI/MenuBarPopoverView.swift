@@ -136,6 +136,19 @@ public struct MenuBarPopoverView: View {
 
     // MARK: - Header
 
+    private var statusText: String {
+        guard settings.isEnabled else { return l10n.statusPaused }
+        return settings.followMode == .cornerRest ? l10n.statusCornerRest : l10n.statusActive
+    }
+
+    private func followModeIcon(for mode: CursorFollowMode) -> String {
+        switch mode {
+        case .onPointer: return "cursorarrow"
+        case .companion: return "cursorarrow.motionlines"
+        case .cornerRest: return "rectangle.inset.bottomright.filled"
+        }
+    }
+
     private var headerSection: some View {
         HStack(spacing: 10) {
             CatMiniPreview(coat: settings.coat, clip: settings.isEnabled ? .idle : .sleep, progress: 0.15, yaw: -.pi / 4.0, ppuRatio: 0.50)
@@ -152,7 +165,7 @@ public struct MenuBarPopoverView: View {
                     Circle()
                         .fill(settings.isEnabled ? CatTheme.amber : CatTheme.text.opacity(0.45))
                         .frame(width: 6, height: 6)
-                    Text(settings.isEnabled ? l10n.statusActive : l10n.statusPaused)
+                    Text(statusText)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(CatTheme.text)
                         .lineLimit(1)
@@ -274,19 +287,22 @@ public struct MenuBarPopoverView: View {
 
             Divider().overlay(CatTheme.line)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 ForEach(CursorFollowMode.allCases) { mode in
                     let active = settings.followMode == mode
                     Button {
                         settings.followMode = mode
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: mode == .onPointer ? "cursorarrow" : "cursorarrow.motionlines")
-                                .font(.system(size: 11, weight: .semibold))
+                        HStack(spacing: 4) {
+                            Image(systemName: followModeIcon(for: mode))
+                                .font(.system(size: 10.5, weight: .semibold))
                             Text(mode.localizedName(in: settings.language))
                                 .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 6)
                         .background(active ? CatTheme.amber : CatTheme.ground, in: Capsule())
                         .foregroundStyle(CatTheme.ink)
@@ -324,6 +340,8 @@ public struct MenuBarPopoverView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .disabled(!settings.followMode.followsCursor)
+            .opacity(settings.followMode.followsCursor ? 1.0 : 0.45)
         }
         .padding(11)
         .background(CatTheme.paper, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
