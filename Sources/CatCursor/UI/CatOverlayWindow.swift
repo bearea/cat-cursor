@@ -173,6 +173,10 @@ public final class CatOverlayWindow {
         panel.contentView = canvasView
     }
 
+    public func setOpacity(_ opacity: Double) {
+        panel.alphaValue = opacity
+    }
+
     public func show() {
         panel.orderFrontRegardless()
     }

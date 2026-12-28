@@ -593,6 +593,27 @@ final class CatCursorCoreTests: XCTestCase {
         XCTAssertNotNil(ctx.makeImage())
     }
 
+    func testContourBuffersAreCleanAfterChangingGridSize() throws {
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: 360, height: 360, bitsPerComponent: 8, bytesPerRow: 1440,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let rect = CGRect(x: 0, y: 0, width: 360, height: 360)
+        func frame(_ clip: CatClip, _ scale: Double) throws -> Data {
+            ctx.clear(rect)
+            let pose = CatAnimations.evaluate(clip: clip, progress: 0.45)
+            CatRenderer.draw(in: ctx, rect: rect, pose: pose, yaw: 0.45, pixelsPerUnit: scale)
+            ctx.flush()
+            return Data(bytes: try XCTUnwrap(ctx.data), count: ctx.bytesPerRow * ctx.height)
+        }
+        let reference = try frame(.walk, 46)
+        for clip in CatClip.allCases {
+            _ = try frame(clip, 112)
+            _ = try frame(clip, 30)
+            XCTAssertEqual(try frame(.walk, 46), reference)
+        }
+    }
+
     func testSoundPolicyMasterAndPerCategoryGating() {
         let allCues: [CatSoundCue] = [
             .pawTap(intensity: 0.8),
@@ -648,6 +669,19 @@ final class CatCursorCoreTests: XCTestCase {
         for cue in allCues {
             XCTAssertFalse(muted.allows(cue))
         }
+    }
+
+    @MainActor
+    func testCatOpacityDefaultsAndPersists() throws {
+        let suite = "catcursor.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertEqual(settings.opacity, 0.8)
+        settings.opacity = 0.45
+        XCTAssertEqual(AppSettings(defaults: defaults).opacity, 0.45)
+        settings.opacity = 1.0
+        XCTAssertEqual(AppSettings(defaults: defaults).opacity, 1.0)
     }
 
     @MainActor

@@ -14,7 +14,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let inputMonitor = InputMonitor()
     private let focusedInputMonitor = FocusedInputMonitor()
     private let volumeMonitor = VolumeMonitor()
-    private let soundEngine = SoundEngine()
+    private var soundEngine: SoundEngine?
     private var inspectorController: MechanismInspectorWindowController?
     private var cachedCornerAnchor: CGPoint
     private var trustPollFrameCounter: Int = 0
@@ -49,7 +49,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = MechanismInspectorWindowController(
             settings: settings,
             onPlayCue: { [weak self] cue in
-                self?.soundEngine.play(cue)
+                self?.soundEngine?.play(cue)
             },
             onSandboxVolumeMeow: { [weak self] vol in
                 guard let self else { return }
@@ -63,6 +63,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
+    private var settingsWindow: NSWindow?
     private var cadence = RenderCadence()
     private var frameTimer: Timer?
     private var lastFrameTimestamp: CFTimeInterval = CACurrentMediaTime()
@@ -73,6 +74,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMenuBar()
         bindSettings()
         setupMonitors()
+        if CommandLine.arguments.contains("--settings") { showSettings() }
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -80,7 +82,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         inputMonitor.stop()
         focusedInputMonitor.stop()
         volumeMonitor.stop()
-        soundEngine.stopAll()
+        soundEngine?.stopAll()
         overlayWindow.hide()
         pointerDotWindow.hide()
     }
@@ -99,12 +101,34 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         popover.behavior = .transient
         popover.animates = true
-        refreshPopoverContent()
     }
 
-    private func refreshPopoverContent() {
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showSettings()
+        return false
+    }
+
+    private func showSettings() {
+        popover.performClose(nil)
+        let window = settingsWindow ?? NSWindow(
+            contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.title = AppStrings(language: settings.language).settingsTitle
+        let height = min(740, (NSScreen.main?.visibleFrame.height ?? 800) - 80)
+        window.contentViewController = NSHostingController(rootView:
+            ScrollView { settingsView() }.frame(width: 354, height: height)
+        )
+        window.setContentSize(NSSize(width: 354, height: height))
+        if settingsWindow == nil { window.center() }
+        settingsWindow = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func settingsView() -> MenuBarPopoverView {
         _ = inputMonitor.refreshAccessibilityTrustIfNeeded()
-        let view = MenuBarPopoverView(
+        return MenuBarPopoverView(
             settings: settings,
             isAccessibilityTrusted: inputMonitor.isAccessibilityTrusted,
             onTriggerClip: { [weak self] clip in
@@ -125,7 +149,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             }
         )
-        popover.contentViewController = NSHostingController(rootView: view)
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -133,7 +156,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
-            refreshPopoverContent()
+            popover.contentViewController = NSHostingController(rootView: settingsView())
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }
@@ -170,9 +193,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func syncSettingsToSubsystems() {
         refreshCornerAnchor()
-        soundEngine.coat = settings.coat
-        soundEngine.soundPolicy = settings.soundPolicy
-        soundEngine.masterVolume = Float(settings.soundVolume)
+        // A muted desktop companion needs neither decoded buffers nor a running mixer.
+        if settings.soundEnabled && settings.soundVolume > 0.01 && settings.soundPolicy.enabledCategoryCount > 0 {
+            if soundEngine == nil { soundEngine = SoundEngine() }
+            soundEngine?.coat = settings.coat
+            soundEngine?.soundPolicy = settings.soundPolicy
+            soundEngine?.masterVolume = Float(settings.soundVolume)
+        } else {
+            soundEngine?.stopAll()
+            soundEngine = nil
+        }
         stateMachine.config = CatBehaviorConfig(
             reactToVolume: settings.reactToVolume,
             reactToShake: settings.reactToShake,
@@ -187,6 +217,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.button?.image = MenuBarIconRenderer.makeMenuBarTemplateIcon(isPaused: !settings.isEnabled)
         statusItem?.button?.toolTip = AppStrings(language: settings.language).appName
         inspectorController?.updateLanguage(settings.language)
+        overlayWindow.setOpacity(settings.opacity)
+        settingsWindow?.title = AppStrings(language: settings.language).settingsTitle
         cadence = RenderCadence()
         if settings.isEnabled {
             if frameTimer == nil { startAnimationLoop() }
@@ -197,7 +229,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             frameTimer?.invalidate()
             frameTimer = nil
-            soundEngine.syncState(clip: .idle, coat: settings.coat, dt: 1.0 / 60.0, active: false)
+            soundEngine?.syncState(clip: .idle, coat: settings.coat, dt: 1.0 / 60.0, active: false)
             overlayWindow.hide()
             pointerDotWindow.hide()
         }
@@ -206,6 +238,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMonitors() {
         inputMonitor.shouldHandleLocalMouseEvent = { [weak self] event in
             guard let self, let win = event.window else { return true }
+            if win === self.settingsWindow { return false }
             if let popoverWin = self.popover.contentViewController?.view.window, win === popoverWin {
                 return false
             }
@@ -338,19 +371,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 cornerAnchor: cachedCornerAnchor
             )
         }
-        soundEngine.syncState(
-            clip: snapshot.clip,
-            coat: settings.coat,
-            dt: dt,
-            active: settings.isEnabled
-        )
-        for cue in snapshot.soundCues {
-            // Loops & state-edge audio (`purr`, `roll`, `fall`, `sleep`, `rub`, `drop`) are driven by `syncState`.
-            switch cue {
-            case .meow, .pawTap, .wakeStretch:
-                soundEngine.play(cue)
-            case .purr, .spinDizzy, .rollWhoosh:
-                break
+        if let soundEngine {
+            soundEngine.syncState(
+                clip: snapshot.clip,
+                coat: settings.coat,
+                dt: dt,
+                active: settings.isEnabled
+            )
+            for cue in snapshot.soundCues {
+                // Loops & state-edge audio (`purr`, `roll`, `fall`, `sleep`, `rub`, `drop`) are driven by `syncState`.
+                switch cue {
+                case .meow, .pawTap, .wakeStretch:
+                    soundEngine.play(cue)
+                case .purr, .spinDizzy, .rollWhoosh:
+                    break
+                }
             }
         }
 

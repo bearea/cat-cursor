@@ -55,6 +55,8 @@ public struct AppStrings: Sendable {
     // MARK: - Appearance & Pointer
 
     public var coatTitle: String { pick("毛色", "Coat") }
+    public var opacityLabel: String { pick("猫咪不透明度", "Cat opacity") }
+    public var settingsTitle: String { pick("猫咪光标设置", "Cat Cursor Settings") }
     public var sizeLabel: String { pick("尺寸", "Size") }
     public var reset: String { pick("重置", "Reset") }
     public var targetDot: String { pick("目标点", "Target dot") }

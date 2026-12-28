@@ -503,8 +503,6 @@ private final class RigWorkspace {
                 let gx = s00 * dx + s01 * dy
                 let gy = s01 * dx + s11 * dy
                 let w = max(1e-12, gx * dx + gy * dy).squareRoot()
-                supX[base + g] = ax + gx / w
-                supY[base + g] = ay + gy / w
                 supD[base + g] = ax * dx + ay * dy + w
                 g += dirStep
             }
@@ -569,6 +567,7 @@ private final class RigWorkspace {
         let y0 = gridY0
         let step = gridStep
 
+        let supAux = self.supAux
         grid.withUnsafeMutableBufferPointer { buf in
             for row in sRow...eRow {
                 let py = y0 + Double(row) * step
@@ -777,6 +776,15 @@ private final class RigWorkspace {
             return (a < b ? a : b) - (h > 0 ? h * h / k * 0.25 : 0)
         }
 
+        // Keep exclusive access outside the grid loops, not per pixel.
+        var mergedSDF = [Float](), sharpSDF = [Float]()
+        swap(&mergedSDF, &self.mergedSDF)
+        swap(&sharpSDF, &self.sharpSDF)
+        defer {
+            swap(&mergedSDF, &self.mergedSDF)
+            swap(&sharpSDF, &self.sharpSDF)
+        }
+        let partSDF = self.partSDF
         for t in 0..<total {
             let bodyV = partSDF[Self.partBody][t]
             let skullV = partSDF[Self.partSkull][t]
@@ -834,8 +842,11 @@ private final class RigWorkspace {
         let (xMin, yMin, xMax, yMax) = bounds ?? (0, 0, gw - 1, gh - 1)
         if xMin >= xMax || yMin >= yMax { return [] }
 
+        var msNext = [Int32]()
+        swap(&msNext, &self.msNext)
+        defer { swap(&msNext, &self.msNext) }
         msNext.withUnsafeMutableBufferPointer { next in
-            for i in 0..<(total * 2) { next[i] = -1 }
+            // Each emitted edge is consumed and reset below before this buffer is reused.
             grid.withUnsafeBufferPointer { e in
                 for row in yMin..<yMax {
                     var g = row * gw + xMin
@@ -902,13 +913,18 @@ private final class RigWorkspace {
             }
             if pts.count >= 12 {
                 if smoothPasses > 0 {
+                    // Smooth interleaved x/y pairs. Only the endpoints wrap around.
+                    let m = pts.count
+                    var smoothed = [Double](repeating: 0, count: m)
                     for _ in 0..<smoothPasses {
-                        let m = pts.count
-                        var smoothed = [Double](repeating: 0, count: m)
-                        for i in 0..<m {
-                            smoothed[i] = (pts[(i - 2 + m) % m] + 2.0 * pts[i] + pts[(i + 2) % m]) * 0.25
+                        for i in 0..<2 {
+                            smoothed[i] = (pts[m - 2 + i] + 2.0 * pts[i] + pts[i + 2]) * 0.25
+                            smoothed[m - 2 + i] = (pts[m - 4 + i] + 2.0 * pts[m - 2 + i] + pts[i]) * 0.25
                         }
-                        pts = smoothed
+                        for i in 2..<(m - 2) {
+                            smoothed[i] = (pts[i - 2] + 2.0 * pts[i] + pts[i + 2]) * 0.25
+                        }
+                        swap(&pts, &smoothed)
                     }
                 }
                 loops.append(pts)
@@ -1283,6 +1299,12 @@ public enum CatRenderer {
 
                     let ux = loop[q * 2]
                     let uy = loop[q * 2 + 1]
+                    let gc = min(max(Int(((ux - x0) / step).rounded()), 0), gw - 1)
+                    let gr = min(max(Int(((uy - y0) / step).rounded()), 0), gh - 1)
+                    let inside = Double(-ws.mergedSDF[gr * gw + gc])
+                    // Below the fade threshold this point cannot contribute to the rim.
+                    // Keep its zero weight, but skip both depth searches.
+                    if inside <= 0.8 { continue }
                     var depthSum = 0.0
                     var wSum = 0.0
                     for idx in sp.a...sp.b {
@@ -1297,9 +1319,6 @@ public enum CatRenderer {
                     if wSum < 1e-9 { continue }
                     let myDepth = depthSum / wSum
                     let bgDepth = ws.depthAt(x: ux + onx * 0.6, y: uy + ony * 0.6, skipMask: mask)
-                    let gc = min(max(Int(((ux - x0) / step).rounded()), 0), gw - 1)
-                    let gr = min(max(Int(((uy - y0) / step).rounded()), 0), gh - 1)
-                    let inside = Double(-ws.mergedSDF[gr * gw + gc])
                     if bgDepth > -1e8 && bgDepth < myDepth + 0.4 {
                         var val = smooth(dMin, dMax, myDepth - bgDepth) * smooth(0.8, 2.6, inside)
                         if let tip = earTip {

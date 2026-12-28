@@ -285,6 +285,17 @@ public struct MenuBarPopoverView: View {
                     .tint(CatTheme.amber)
             }
 
+            HStack(spacing: 8) {
+                Label(l10n.opacityLabel, systemImage: "circle.lefthalf.filled")
+                    .font(.system(size: 12, weight: .semibold))
+                Slider(value: $settings.opacity, in: 0.1...1.0, step: 0.05)
+                    .accessibilityLabel(l10n.opacityLabel)
+                    .tint(CatTheme.amber)
+                Text("\(Int(round(settings.opacity * 100)))%")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .frame(width: 36, alignment: .trailing)
+            }
+
             Divider().overlay(CatTheme.line)
 
             HStack(spacing: 6) {

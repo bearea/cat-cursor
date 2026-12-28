@@ -13,6 +13,7 @@ public final class AppSettings: ObservableObject {
         static let language = "catcursor.language"
         static let isEnabled = "catcursor.isEnabled"
         static let coat = "catcursor.coat"
+        static let opacity = "catcursor.opacity"
         static let sizeScale = "catcursor.sizeScale"
         static let followMode = "catcursor.followMode"
         static let lastCursorFollowMode = "catcursor.lastCursorFollowMode"
@@ -50,6 +51,13 @@ public final class AppSettings: ObservableObject {
     @Published public var coat: CatCoat {
         didSet {
             defaults.set(coat.rawValue, forKey: Keys.coat)
+            didChange.send()
+        }
+    }
+
+    @Published public var opacity: Double {
+        didSet {
+            defaults.set(opacity, forKey: Keys.opacity)
             didChange.send()
         }
     }
@@ -191,6 +199,8 @@ public final class AppSettings: ObservableObject {
         self.language = (defaults.string(forKey: Keys.language).flatMap(AppLanguage.init)) ?? .zhHans
         self.isEnabled = defaults.object(forKey: Keys.isEnabled) as? Bool ?? true
         self.coat = (defaults.string(forKey: Keys.coat).flatMap(CatCoat.init)) ?? .black
+        let savedOpacity = defaults.object(forKey: Keys.opacity) as? Double ?? 0.8
+        self.opacity = min(max(savedOpacity, 0.1), 1.0)
         let savedScale = defaults.object(forKey: Keys.sizeScale) as? Double ?? 1.0
         self.sizeScale = min(max(savedScale, 0.6), 1.6)
         let savedFollowMode = (defaults.string(forKey: Keys.followMode).flatMap(CursorFollowMode.init)) ?? .onPointer
