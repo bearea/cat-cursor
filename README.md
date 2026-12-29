@@ -2,227 +2,135 @@
 
 # Cat Cursor for macOS
 
-**A native macOS desktop companion and procedural 3D cat cursor — built in pure Swift with zero third-party dependencies.**
+**A desktop cat that follows your pointer, swats at clicks and naps when you step away.**
 
-*纯 Swift 零依赖打造的 macOS 原生桌面猫咪光标伴侣：实时 3D 解析 IK 骨骼、9 部件 SDF 轮廓渲染、17 段程序化动画与原声猫叫反馈。*
+**English** · [简体中文](README_CN.md) · [Build from source](#build-from-source) · [Download source ZIP](https://github.com/bearea/cat-cursor/archive/refs/heads/main.zip)
 
-<p>
-  <a href="README.md"><strong>English</strong></a>
-  &nbsp;&middot;&nbsp;
-  <a href="README_CN.md">简体中文</a>
-</p>
+<img src="https://img.shields.io/badge/macOS-14%2B%20(Universal)-050505?style=flat-square&logo=apple&logoColor=E9B53A" alt="macOS 14 and later" />
+<img src="https://img.shields.io/badge/Swift-6.0-050505?style=flat-square&logo=swift&logoColor=E9B53A" alt="Swift 6" />
+<img src="https://img.shields.io/badge/Dependencies-Zero-050505?style=flat-square" alt="No third-party dependencies" />
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-050505?style=flat-square" alt="MIT license" /></a>
 
-<p>
-  <a href="https://github.com/wxwxOk/cat-cursor/releases/latest">
-    <img src="https://img.shields.io/github/v/release/wxwxOk/cat-cursor?style=flat-square&color=E9B53A&label=Release" alt="Latest Release" />
-  </a>
-  <img src="https://img.shields.io/badge/macOS-14%2B%20(Universal)-050505?style=flat-square&logo=apple&logoColor=E9B53A" alt="macOS 14+ Universal" />
-  <img src="https://img.shields.io/badge/Swift-6.0-050505?style=flat-square&logo=swift&logoColor=E9B53A" alt="Swift 6" />
-  <img src="https://img.shields.io/badge/Dependencies-Zero-050505?style=flat-square" alt="Zero Dependencies" />
-  <img src="https://img.shields.io/badge/Animations-17%20Procedural%20Clips-050505?style=flat-square" alt="17 Animations" />
-  <img src="https://img.shields.io/badge/License-MIT-050505?style=flat-square" alt="MIT License" />
-</p>
-
-<br />
-
-<img src="docs/media/hero-demo.gif" alt="Cat Cursor for macOS live desktop companion demo" width="880" />
-
-<br />
-
-<p>
-  <a href="https://github.com/wxwxOk/cat-cursor/releases/latest">
-    <img src="https://img.shields.io/badge/DOWNLOAD-macOS%20Universal%20(.dmg%20%2F%20.zip)-E9B53A?style=for-the-badge&logo=apple&logoColor=050505" alt="Download Cat Cursor for macOS" />
-  </a>
-</p>
+<img src="docs/media/hero-demo.gif" alt="A black cat follows the pointer across the desktop and settles down beside it" width="880" />
 
 </div>
 
----
+## What's new in this fork
 
-## Highlights
+**bearea/cat-cursor** is a public fork of [wxwxOk/cat-cursor](https://github.com/wxwxOk/cat-cursor). It keeps all five coats and 17 procedural animations while reducing CPU work and making it easier to see what's under the cat.
 
-- **Real-Time 3D Procedural Rig & SDF Sticker Renderer**: No pre-baked video sprites. Every frame is solved from an analytic 3D skeleton with 2-bone leg IK, a 12-segment tail, and 9-part Signed Distance Field (SDF) metaball blending, extracted via Marching Squares into a crisp Retina die-cut white sticker silhouette.
-- **17 Expressive Animations**: `Idle`, `Walk`, `Run`, `Sit`, `Loading`, `Lie down`, `Sleep`, `Wake up`, `Left paw`, `Right paw`, `Both paws`, `Drag`, `Spin and fall`, `Purr and turn`, `Stretch`, `Meow`, and `Roll`.
-- **Rich Real-Time Desktop Physics**: Smooth 360° cursor pursuit with Walk/Run hysteresis and turn banking, far-click dash lunges, planted laser head-tracking + pounce, 3-stage scroll rolling inertia, system volume `MEOW!`, canonical upper-right perch settling, and idle nap progression with asymmetric desk-bump deadzones.
-- **5 Coat Palettes & Pitch-Scaled Audio**: Switch between `Black`, `Orange`, `Tuxedo`, `Snow`, and `Tabby`, each paired with coat-tuned playback pitch across 14 bundled cat MP3 recordings on `AVAudioEngine`.
-- **Native Menu Bar & Mechanism Inspector**: Lives quietly in the macOS Menu Bar (`⌘⌥P` to pause/resume anytime) and includes a full 3-tab **Mechanism & Sprites** window with an interactive yarn-ball Playground, 17-clip Sprite Sheet browser, and 360° orbitable bone inspector.
+| Change | What you'll notice |
+| --- | --- |
+| Adaptive frame rate | Pointer movement and active animations target 60 fps. With the pointer still, idle and sitting cats draw at 30 fps and sleeping cats at 10 fps. A pointer or animation change triggers an immediate redraw. Pausing stops the animation loop. |
+| Metal acceleration | On supported Macs, the GPU computes the outline, depth and shadow for Black and Snow. Patterned coats, dense render grids and effects such as hearts, stars and speech bubbles automatically use Core Graphics. |
+| Adjustable opacity | Set **Cat opacity** from 10% to 100%. The default is 80%. The target dot stays at full opacity as you fade the cat. |
+| Lightweight mute | Click the speaker next to **Sound effects** to release the audio engine and collapse the individual sound controls. Animations keep playing and your sound selections are saved. |
+| Menu bar and settings | The menu bar icon remembers its position. The panel fits the current display and scrolls when needed. If the icon is crowded out, open `CatCursor.app` again to get a separate settings window. |
 
----
+> **For a quieter desktop**, try Black at 75% size and 70% opacity, set **Target dot** to **Off** and mute sound. Choose **Corner** to keep the cat out of the way while reading.
 
-## Live Desktop Reactions
+## Build from source
 
-<div align="center">
-  <img src="docs/media/interactions.gif" alt="Desktop reactions showcase: Paw swats, Purr and dizzy spin, 3D roll and volume meow, Idle sleep and wake stretch" width="840" />
-</div>
-
-<br />
-
-| Input / System Event | Cat Behavior | Visual FX & Audio |
-| :--- | :--- | :--- |
-| **Move Cursor** | Elastic chase transitioning smoothly between `Walk` and `Run` with turn banking; circles to canonical `-45°` perch when still | Dynamic ground shadow & smooth 360° yaw |
-| **Left / Right / Middle Click** | Instant `Left paw`, `Right paw`, or `Both paws` swat (dashes to target first if clicked far away) | Radial paw-strike impact lines · `pat` / `pats` |
-| **Click & Drag** | Clutches pointer into continuous velocity-scaled `Drag` motion | State-edge `rub` & `drop` cues |
-| **Scroll Wheel / Trackpad** | Curls into a 3-stage physics-driven 3D rolling furball with angular inertia & upright uncurl bounce | Seamless `roll` audio loop |
-| **Gentle Rub / Wide Tease / Hard Shake** | Tight rub triggers `Purr and turn`; wide oscillation locks planted head-tracking then pounces on stop; vigorous shake triggers `Spin and fall` | Rising golden hearts + purr arcs / orbiting 3D dizzy stars · `purr` / `fall` |
-| **macOS System Volume Change** | Monitored in real time via `CoreAudio` (volume keys, Control Center, or mute) -> turns and `Meow`s | Hand-drawn `MEOW!` comic speech bubble · non-repeating `meow1–4` / `mew1–2` |
-| **Idle Time** | Progresses naturally through `Sit` -> drowsy half-lidded sit -> `Lie down` -> `Sleep`, ignoring tiny desk bumps (`< 8.5 pt`) and waking with a play-bow `Wake up` stretch | Floating `Zzz` · fade-in `sleep` loop & wake trill |
-
----
-
-## Five Coat Palettes
-
-<div align="center">
-  <img src="docs/media/coats-showcase.gif" alt="Five coat palettes: Black, Orange, Tuxedo, Snow, Tabby" width="840" />
-</div>
-
-<br />
-
-- **Coats**: `Black` (amber ring eyes), `Orange` (warm tabby stripes), `Tuxedo` (midnight coat), `Snow` (ice blue eyes), and `Tabby` (silver stripes).
-- **Scale & Positioning**: Continuous size slider from `60%` to `160%`, `On cursor` paw-hotspot pinning or `Companion` offset mode, and an independent zero-lag target pointer dot (`Off`, `Dot`, or glowing red `Laser`).
-- **Coat-Tuned Voice Pitch**: `AVAudioEngine` scales varispeed playback rate per coat (`Black 1.06x`, `Orange 0.88x`, `Tuxedo 1.04x`, `Snow 1.08x`, `Tabby 0.96x`) with natural pitch jitter and smooth exponential loop crossfades.
-
----
-
-## Under the Hood: 3D Articulated Rig & SDF Renderer
-
-<div align="center">
-  <img src="docs/media/mechanism-rig.gif" alt="Synchronized 360-degree turntable showing SDF sticker render alongside 5-color 3D articulated skeleton" width="840" />
-</div>
-
-<br />
-
-Unlike conventional cursor replacements that swap flat bitmap sheets, `CatCursorCore` synthesizes every frame procedurally on CPU via `CoreGraphics`:
-
-1. **Analytic 3D Skeleton & 2-Bone IK (`CatSkeleton.swift`)**: Solves pelvis, spine, chest, neck, head, articulated ears, 4 two-bone IK limbs, and a 12-segment spring-like tail projected through a 22° elevated orthographic 3/4 camera.
-2. **9-Part SDF Silhouette & Marching Squares (`CatRenderer.swift`)**: Projects body, limbs, tail, skull, and ears as oriented 3D ellipsoids, smooth-blends them across a 9-part Signed Distance Field with sharp ear-tip preservation and crouch belly fill, then traces clean vector contours for the unified die-cut white sticker outline and rim highlights.
-3. **Depth-Aware Comic FX**: Renders back-layer purr arcs, front/back depth-split orbiting 3D dizzy stars, hand-lettered boiling-line `MEOW!` bubbles, rising hearts, floating `Zzz`, and radial paw impact lines.
-
----
-
-## All 17 Procedural Animations
-
-<div align="center">
-  <img src="docs/media/all-clips-gallery.gif" alt="Gallery of all 17 procedural cat animations playing live" width="840" />
-</div>
-
----
-
-## Menu Bar & Mechanism Inspector
-
-<div align="center">
-  <img src="docs/media/app-ui.png" alt="Cat Cursor native macOS Menu Bar Popover and Mechanism & Sprites Inspector window" width="880" />
-</div>
-
-<br />
-
-- **Menu Bar Popover**: Toggle active/pause (`⌘⌥P`), pick coats, resize (`60%–160%`), choose `On cursor` / `Companion` and `Off` / `Dot` / `Laser`, adjust audio volume and individual reaction chips, or trigger personality actions (`Meow`, `Purr`, `Spin`, `Stretch`, `Roll`, `Sleep`) on demand.
-- **Mechanism & Sprites Inspector** (3-tab native window):
-  - **Mechanism**: Interactive 360° drag-to-orbit turntable, 8-direction compass pad, 17-clip selector, frame-by-frame scrubber, `0.25x` / `0.5x` / `1x` playback speeds, and 5-color `Show bones` skeleton overlay.
-  - **Sprite sheet**: Overview grid of all 17 clips with frame-by-frame drill-down; tap any frame to jump straight to it in Mechanism.
-  - **Playground**: Cursor-hidden sandbox with a draggable physics yarn ball and interactive vertical volume bar to test reactions safely.
-
----
-
-## Download & Build
-
-### Pre-built App (Recommended)
-
-Download the latest universal macOS build (Apple Silicon & Intel, macOS 14+) from [GitHub Releases](https://github.com/wxwxOk/cat-cursor/releases/latest):
-
-1. Download **`CatCursor-v1.0.0-macos-universal.dmg`** (or `.zip`).
-2. Open the DMG and drag **`CatCursor.app`** into **`Applications`**.
-3. Because the app is ad-hoc signed (not notarized with a paid Apple Developer ID), if macOS Gatekeeper blocks the first launch, clear the quarantine attribute once:
+Use macOS 14 or later with Xcode or Command Line Tools that include Swift 6.0 or later. This fork is distributed as source. These commands build the app locally.
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/CatCursor.app
-open /Applications/CatCursor.app
-```
-
-### Build from Source
-
-Requires **macOS 14.0 (Sonoma)** or later and **Swift 6.0+** / Xcode Command Line Tools.
-
-```bash
-# Clone the repository
-git clone https://github.com/wxwxOk/cat-cursor.git
+git clone https://github.com/bearea/cat-cursor.git
 cd cat-cursor
-
-# Run unit tests (16 tests covering all 17 clips, state machine, IK, and offscreen rendering)
-swift test
-
-# Build release binary, generate AppIcon.icns, bundle audio assets, and ad-hoc sign build/CatCursor.app
 ./scripts/build-app.sh
-
-# Or build a Universal Binary (arm64 + x86_64)
-./scripts/build-app.sh --universal
-
-# Launch the Menu Bar app
 open build/CatCursor.app
 ```
 
-### Utility & Verification CLI Flags
+If you downloaded the source ZIP, unzip it, open Terminal in the extracted directory and run the last two commands. The script bundles the icon and sounds and signs the app locally. To keep it in Applications, quit the app and drag `build/CatCursor.app` there.
+
+Run `./scripts/build-app.sh --universal` for a build that supports both Apple silicon and Intel. Upstream installers follow the original project. Build from this repository to get the changes above.
+
+## Menu bar and settings
+
+Click the cat icon in the menu bar to open the panel. The app starts in Simplified Chinese. Click the globe button at the top to switch to English. The preview shows the muted panel alongside **Mechanism & Sprites**.
+
+<div align="center">
+  <img src="docs/media/app-ui.png" alt="Muted settings at 75% size and 70% opacity beside the frame controls for the Walk animation" width="100%" />
+</div>
+
+- **Position** — Pick **On cursor**, **Companion** or **Corner**. In the first two modes you can choose **Off**, **Dot** or **Laser** for the pointer target.
+- **Sound and animation** — With sound enabled, control click, scroll, meow, shake and sleep sounds individually. Even while muted, **Volume meow** can display a `MEOW!` bubble. Turn off the corresponding reaction to hide it.
+- **Pause and resume** — Use the top-right button or `⌘⌥P`. To launch straight into settings, run `open build/CatCursor.app --args --settings`.
+- **Accessibility** — Typing avoidance and interactions such as clicks in other apps use Accessibility access. The panel links to **System Settings → Privacy & Security → Accessibility**. Pointer tracking, shake gestures and idle naps work without granting access.
+
+## Desktop reactions
+
+<div align="center">
+  <img src="docs/media/interactions.gif" alt="Paw swats, purring hearts, rolling, a volume-triggered meow and a wake-up stretch" width="840" />
+</div>
+
+| Input | Cat behavior |
+| --- | --- |
+| Move the pointer | Walks or runs to match your speed and leans into turns. |
+| Left, right or middle click | Swats with the left, right or both paws. If the target is far away, the cat dashes over first. |
+| Drag or scroll | Hangs onto the pointer during a drag, or curls into a ball, rolls and bounces upright. |
+| Rub, tease or shake | Purrs and turns, watches and pounces, or spins and falls over. |
+| Adjust system volume | Turns and meows with a hand-drawn speech bubble. |
+| Type in a text field | With **Avoid typing** enabled, moves away from the detected input area. |
+| Leave the pointer still | Sits, gets drowsy, lies down and sleeps. Stretches when waking up. |
+
+### Coats and appearance
+
+<div align="center">
+  <img src="docs/media/coats-showcase.gif" alt="Black, Orange, Tuxedo, Snow and Tabby side by side" width="840" />
+</div>
+
+Choose a size from 60% to 160%. Each coat has a distinct voice pitch. The app uses `AVAudioEngine` to play 14 bundled cat sounds.
+
+### 17 animations and the inspector
+
+<div align="center">
+  <img src="docs/media/all-clips-gallery.gif" alt="All 17 procedural animations including idle, run, paw swats, roll and sleep" width="840" />
+</div>
+
+Open **Mechanism & Sprites** to rotate the cat, reveal its skeleton and play clips at 0.25x, 0.5x or full speed. Click a frame in **Sprite sheet** to inspect that pose. **Playground** lets you bat a ball of yarn and try a simulated volume slider.
+
+## Rendering and performance
+
+<div align="center">
+  <img src="docs/media/mechanism-rig.gif" alt="A rotating cat silhouette next to the matching color-coded 3D skeleton" width="840" />
+</div>
+
+`CatCursorCore` solves a 3D pose using two-bone inverse kinematics for each leg and a 12-segment tail. A camera tilted down 22° projects the body into nine signed distance fields. Marching Squares traces the contours for the white sticker outline. Metal and Core Graphics share the pose data, and the app chooses a renderer for each frame. Small movements shift the cat's layer within the overlay, reducing window repositioning.
+
+The simulation targets 60 Hz even when the app draws fewer frames.
+
+**Performance sample on an Apple M5**
+
+During development, a Release build averaged **8.8% process CPU** at about **60 redraws per second** over three runs. Each run used two seconds of warm-up and eight seconds of sampling with Black at 75% size, 70% opacity, the target dot off and sound muted. A simulated pointer path replaced live input monitoring. Hardware, display scaling, coat and animation all affect results.
+
+## Development and verification
 
 ```bash
-# Verify all 14 bundled MP3 cat sound assets decode cleanly
+swift test
+swift test -c release
+```
+
+Tests cover the state machine, rig, frame scheduling, Metal output against a reference image and menu bar panel sizing. The GPU comparison requires unified memory and 4x multisampling.
+
+After a native build, use these commands to check the audio assets, export the app icon and render a visual test sheet.
+
+```bash
 .build/release/CatCursor --verify-audio
-
-# Export a 1024x1024 die-cut vector app icon PNG
 .build/release/CatCursor --export-icon icon.png 1024
-
-# Render a 4x5 visual QA contact sheet across coats, FX, and Show bones
 .build/release/CatCursor --render-qa-sheet qa-sheet.png
 ```
 
----
+| Area | Source |
+| --- | --- |
+| Behavior and frame scheduling | [CatStateMachine.swift](Sources/CatCursorCore/Core/CatStateMachine.swift) · [RenderCadence.swift](Sources/CatCursorCore/Core/RenderCadence.swift) |
+| GPU and fallback rendering | [MetalCat.swift](Sources/CatCursorCore/Rendering/MetalCat.swift) · [CatRenderer.swift](Sources/CatCursorCore/Rendering/CatRenderer.swift) |
+| App lifecycle and desktop overlay | [AppDelegate.swift](Sources/CatCursor/App/AppDelegate.swift) · [CatOverlayWindow.swift](Sources/CatCursor/UI/CatOverlayWindow.swift) |
+| Menu bar and preferences | [MenuBarPopoverView.swift](Sources/CatCursor/UI/MenuBarPopoverView.swift) · [AppSettings.swift](Sources/CatCursorCore/App/AppSettings.swift) |
 
-## Permissions & Shortcuts
+## Contributing and license
 
-- **Global Pause / Resume Shortcut**: `⌘⌥P` (works globally and locally while running).
-- **Zero-Permission Features**: Cursor tracking, shake/tease tricks, idle sleep, and macOS system volume meows work out of the box with no special permissions.
-- **Global Click & Scroll Reactions**: To observe mouse clicks, drags, and scrolls inside third-party apps, macOS requires **Accessibility** permission (`System Settings -> Privacy & Security -> Accessibility`). The Menu Bar popover displays a direct shortcut button whenever Accessibility is not yet granted.
+Report bugs in [Issues](https://github.com/bearea/cat-cursor/issues), share ideas in [Discussions](https://github.com/bearea/cat-cursor/discussions) or open a [pull request](https://github.com/bearea/cat-cursor/pulls) against `main` in `bearea/cat-cursor`. For performance reports, include your Mac's chip, macOS version, coat, size and the action that triggers the issue.
 
----
+Thanks to [wxwxOk](https://github.com/wxwxOk/cat-cursor) for the native macOS project, inspired by the [Cat cursor web demo](https://play.catcursor.space/). This fork and its changes are available under the [MIT license](LICENSE).
 
-## Project Structure
-
-```text
-cat-cursor/
-├── Package.swift
-├── scripts/
-│   └── build-app.sh                         # Release build + .app bundle + AppIcon.icns + codesign
-├── Sources/
-│   ├── CatCursorCore/                       # Pure Swift reusable animation & rendering library
-│   │   ├── App/AppSettings.swift            # Persistent UserDefaults preferences
-│   │   ├── Core/CatTypes.swift              # 17 clips, 5 coats, Vec3, FX channels, sound cues
-│   │   ├── Core/CatSkeleton.swift           # Analytic 3D skeleton, 2-bone IK & 22° projection
-│   │   ├── Core/CatAnimations.swift         # Keyframed pose evaluation & 3D roll synthesis
-│   │   ├── Core/CatStateMachine.swift       # Real-time behavioral brain & gesture analyzer
-│   │   └── Rendering/CatRenderer.swift      # 9-part SDF Marching Squares renderer & comic FX
-│   └── CatCursor/                           # macOS AppKit / SwiftUI Menu Bar host application
-│       ├── main.swift                       # App entry + headless QA/icon/audio verification flags
-│       ├── App/AppDelegate.swift            # 60Hz loop, status bar item & subsystem wiring
-│       ├── System/InputMonitor.swift        # Global/local mouse, scroll & ⌘⌥P hotkey monitor
-│       ├── System/VolumeMonitor.swift       # CoreAudio system output volume & mute listener
-│       ├── System/SoundEngine.swift         # AVAudioEngine 14-asset playback & loop crossfades
-│       ├── UI/CatOverlayWindow.swift        # Click-through multi-Space cat & pointer-dot panels
-│       ├── UI/MenuBarPopoverView.swift      # SwiftUI Menu Bar control panel
-│       ├── UI/MechanismInspectorWindow.swift# Playground, Sprite Sheet & 360° Mechanism window
-│       ├── UI/MenuBarIconRenderer.swift     # Dynamic macOS template status bar icon
-│       └── Resources/Sounds/                # 14 bundled MP3 cat recordings
-└── Tests/CatCursorTests/
-    └── CatCursorCoreTests.swift             # Core kinematics, state machine & rendering tests
-```
-
----
-
-## Inspiration & License
-
-Inspired by the charming web experience **Cat cursor** (`cat-cursor-xi.vercel.app`), re-engineered from the ground up as a native macOS desktop companion in pure Swift.
-
-Released under the [MIT License](LICENSE).
-
-
-## 社区
-
-本开源项目已链接并认可 [LINUX DO 社区](https://linux.do)。
-
+Community · [LINUX DO](https://linux.do)
