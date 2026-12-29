@@ -318,7 +318,7 @@ private struct MechanismInspectorRootView: View {
                             Button {
                                 speedMultiplier = spd
                             } label: {
-                                Text(spd == 1.0 ? "1x" : "\(spd)x")
+                                Text("\(spd, format: .number.precision(.fractionLength(0...2)))x")
                                     .font(.system(size: 12, weight: .bold))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)

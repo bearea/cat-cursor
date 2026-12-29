@@ -240,6 +240,7 @@ public struct MenuBarPopoverView: View {
                 }
                 .buttonStyle(.plain)
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -518,7 +519,9 @@ public struct MenuBarPopoverView: View {
                     .font(.system(size: 11, weight: .semibold))
                 Text(title)
                     .font(.system(size: 11, weight: .semibold))
-                Spacer()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 2)
                 Circle()
                     .fill(isOn.wrappedValue ? CatTheme.amber : CatTheme.line)
                     .frame(width: 8, height: 8)
